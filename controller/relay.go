@@ -254,9 +254,7 @@ relayAttempts:
 		processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError)
 
 		// sudoapi: Retry explicit admission failures against remaining authorized channels.
-		if !service.RecordChannelCapacityFailure(c, newAPIError, channel.Id, retryParam) {
-			retryParam.NonCapacityFailure = true
-		}
+		retryParam.RecordChannelFailure(c, newAPIError, channel.Id)
 		if !shouldRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry()) {
 			break
 		}
@@ -270,6 +268,9 @@ relayAttempts:
 		}
 	}
 
+	if retryParam.TerminalError != nil && newAPIError == relayInfo.LastError {
+		newAPIError = retryParam.TerminalError
+	}
 	useChannel := c.GetStringSlice("use_channel")
 	if len(useChannel) > 1 {
 		retryLogStr := fmt.Sprintf("重试：%s", strings.Trim(strings.Join(strings.Fields(fmt.Sprint(useChannel)), "->"), "[]"))
