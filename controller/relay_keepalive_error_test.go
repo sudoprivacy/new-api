@@ -3,6 +3,8 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -62,4 +65,44 @@ func TestRelayErrorAfterClientDisconnect(t *testing.T) {
 	cancel()
 	writeRelayError(c, types.RelayFormatClaude, types.NewErrorWithStatusCode(errors.New("failed"), types.ErrorCodeBadResponseStatusCode, http.StatusBadRequest))
 	require.Equal(t, before, recorder.Body.String())
+}
+
+// sudoapi: A committed Claude stream conveys the upstream status in its terminal event.
+func TestClaudeTerminalErrorPreservesUpstreamHTTPFailure(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		kind   string
+	}{
+		{429, "upstream_rate_limit"},
+		{503, "no_available_accounts"},
+		{409, "checkpoint_mismatch"},
+		{409, "conversation_in_progress"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			resp := &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(
+				fmt.Sprintf(`{"type":"error","error":{"type":%q,"message":"test failure"}}`, tc.kind)))}
+			err := service.RelayErrorHandler(c, resp, false)
+			if tc.kind == "conversation_in_progress" {
+				require.False(t, shouldRetry(c, err, 3))
+			}
+			helper.SetEventStreamHeaders(c)
+			require.NoError(t, helper.PingData(c))
+			writeRelayError(c, types.RelayFormatClaude, err)
+			require.Equal(t, http.StatusOK, recorder.Code)
+			_, data, ok := strings.Cut(recorder.Body.String(), "data:")
+			require.True(t, ok)
+			require.JSONEq(t, fmt.Sprintf(`{"type":"error","error":{"type":%q,"message":"test failure","code":%d}}`, tc.kind, tc.status), data)
+		})
+	}
+}
+
+func TestCommittedClaudeErrorCannotRequestChannelRetry(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	internal := types.NewError(errors.New("model mapping"), types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
+	require.True(t, shouldRetry(c, internal, 3))
+	upstream := types.WithClaudeError(types.ClaudeError{Type: "channel:error"}, 503, types.ErrOptionWithSkipRetry())
+	require.False(t, shouldRetry(c, upstream, 3))
 }

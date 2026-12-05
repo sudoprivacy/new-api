@@ -288,11 +288,19 @@ func writeRelayError(c *gin.Context, format types.RelayFormat, apiError *types.N
 	if c.Request.Context().Err() != nil {
 		return
 	}
-	payload := gin.H{"error": apiError.ToOpenAIError()}
+	streaming := c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream")
+	var payload gin.H
 	if format == types.RelayFormatClaude {
-		payload = gin.H{"type": "error", "error": apiError.ToClaudeError()}
+		detail := apiError.ToClaudeError()
+		payload = gin.H{"type": "error", "error": detail}
+		// sudoapi: After a heartbeat, HTTP 200 is committed. Convey the status in the terminal event.
+		if streaming {
+			payload["error"] = gin.H{"type": detail.Type, "message": detail.Message, "code": apiError.StatusCode}
+		}
+	} else {
+		payload = gin.H{"error": apiError.ToOpenAIError()}
 	}
-	if c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
+	if streaming {
 		helper.ExtendWriteDeadline(c)
 		switch format {
 		case types.RelayFormatClaude:
@@ -397,7 +405,12 @@ func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) b
 	if service.ShouldSkipRetryAfterChannelAffinityFailure(c) {
 		return false
 	}
-	if types.IsChannelError(openaiErr) {
+	// sudoapi: A busy conversation cannot admit another concurrent copy.
+	if openaiErr.StatusCode == http.StatusConflict && openaiErr.ToOpenAIError().Type == "conversation_in_progress" {
+		return false
+	}
+	// An upstream Claude type is free text and can also start with "channel:".
+	if types.IsChannelError(openaiErr) && openaiErr.GetErrorType() != types.ErrorTypeClaudeError {
 		return true
 	}
 	if types.IsSkipRetryError(openaiErr) {

@@ -27,19 +27,21 @@ import (
 func TestClaudeCapacityFailoverPreservesScopeAndAffinity(t *testing.T) {
 	for _, memory := range []bool{true, false} {
 		for _, test := range []struct {
-			name              string
-			pinned            int
-			primaryFails      bool
-			fallbackSucceeds  bool
-			fallbackStatus    int
-			primaryOtherGroup bool
-			skipRetry         bool
-			samePriority      bool
-			stream            bool
-			wantStatus        int
-			wantPrimary       int32
-			wantFallback      int32
+			name                string
+			pinned              int
+			primaryFails        bool
+			fallbackSucceeds    bool
+			fallbackStatus      int
+			primaryOtherGroup   bool
+			skipRetry           bool
+			samePriority        bool
+			stream              bool
+			terminalStreamError bool
+			wantStatus          int
+			wantPrimary         int32
+			wantFallback        int32
 		}{
+			{name: "rate_limited_after_output", pinned: 42, stream: true, terminalStreamError: true, wantStatus: 200, wantPrimary: 1},
 			{name: "lower_priority_affinity", pinned: 74, wantStatus: 200, wantPrimary: 1, wantFallback: 1},
 			{name: "lower_priority_stream", pinned: 74, stream: true, wantStatus: 200, wantPrimary: 1, wantFallback: 1},
 			{name: "primary_to_healthy_fallback", pinned: 42, primaryFails: true, fallbackSucceeds: true, wantStatus: 200, wantPrimary: 1, wantFallback: 1},
@@ -89,7 +91,12 @@ func TestClaudeCapacityFailoverPreservesScopeAndAffinity(t *testing.T) {
 					}
 					if test.stream {
 						w.Header().Set("Content-Type", "text/event-stream")
-						_, _ = io.WriteString(w, "event: message_start\ndata: "+`{"type":"message_start","message":{"id":"msg_capacity_fixture","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[],"usage":{"input_tokens":2,"output_tokens":0}}}`+"\n\nevent: content_block_delta\ndata: "+`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"RECOVERED"}}`+"\n\nevent: message_delta\ndata: "+`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`+"\n\nevent: message_stop\ndata: "+`{"type":"message_stop"}`+"\n\n")
+						_, _ = io.WriteString(w, "event: message_start\ndata: "+`{"type":"message_start","message":{"id":"msg_capacity_fixture","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[],"usage":{"input_tokens":2,"output_tokens":0}}}`+"\n\nevent: content_block_delta\ndata: "+`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"RECOVERED"}}`+"\n\n")
+						if test.terminalStreamError {
+							_, _ = io.WriteString(w, "event: error\ndata: "+`{"type":"error","error":{"type":"upstream_rate_limit","code":429,"message":"provider limit"}}`+"\n\n")
+							return
+						}
+						_, _ = io.WriteString(w, "event: message_delta\ndata: "+`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`+"\n\nevent: message_stop\ndata: "+`{"type":"message_stop"}`+"\n\n")
 						return
 					}
 					_, _ = io.WriteString(w, `{"id":"msg_capacity_fixture","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"RECOVERED"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":1}}`)
@@ -153,7 +160,14 @@ func TestClaudeCapacityFailoverPreservesScopeAndAffinity(t *testing.T) {
 				bound, found := service.GetPreferredChannelByAffinity(verify, "claude-sonnet-4-6", "default")
 				var consumes []model.Log
 				require.NoError(t, model.DB.Where("type = ?", model.LogTypeConsume).Find(&consumes).Error)
-				if test.wantStatus == 200 {
+				if test.terminalStreamError {
+					body := response.Body.String()
+					assert.Equal(t, 1, strings.Count(body, "RECOVERED"))
+					assert.Contains(t, body, `"code":429`)
+					assert.Contains(t, body, `"type":"upstream_rate_limit"`)
+					assert.NotContains(t, body, "message_stop")
+					assert.Empty(t, consumes)
+				} else if test.wantStatus == 200 {
 					assert.Contains(t, response.Body.String(), "RECOVERED")
 					assert.True(t, found)
 					winner := 42

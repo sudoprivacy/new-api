@@ -85,46 +85,51 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 }
 
 func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string) *types.NewAPIError {
-	var claudeResponse dto.ClaudeResponse
-	err := common.UnmarshalJsonStr(data, &claudeResponse)
+	var frame dto.ClaudeResponse
+	return handleStreamFrame(c, info, claudeInfo, data, &frame)
+}
+
+// sudoapi: Decode once for forwarding, delivery state and accounting.
+func handleStreamFrame(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string, frame *dto.ClaudeResponse) *types.NewAPIError {
+	err := common.UnmarshalJsonStr(data, frame)
 	if err != nil {
 		common.SysLog("error unmarshalling stream response: " + err.Error())
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
-	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
-		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
+	if failure := claudeResponseError(frame, nil); failure != nil {
+		return failure
 	}
-	if claudeResponse.StopReason != "" {
-		maybeMarkClaudeRefusal(c, claudeResponse.StopReason)
+	if frame.StopReason != "" {
+		maybeMarkClaudeRefusal(c, frame.StopReason)
 	}
-	if claudeResponse.Delta != nil && claudeResponse.Delta.StopReason != nil {
-		maybeMarkClaudeRefusal(c, *claudeResponse.Delta.StopReason)
+	if frame.Delta != nil && frame.Delta.StopReason != nil {
+		maybeMarkClaudeRefusal(c, *frame.Delta.StopReason)
 	}
 	if info.RelayFormat == types.RelayFormatClaude {
-		FormatClaudeResponseInfo(&claudeResponse, nil, claudeInfo)
+		FormatClaudeResponseInfo(frame, nil, claudeInfo)
 
-		if claudeResponse.Type == "message_start" {
+		if frame.Type == "message_start" {
 			// message_start, 获取usage
-			if claudeResponse.Message != nil {
-				info.UpstreamModelName = claudeResponse.Message.Model
+			if frame.Message != nil {
+				info.UpstreamModelName = frame.Message.Model
 			}
-		} else if claudeResponse.Type == "message_delta" {
+		} else if frame.Type == "message_delta" {
 			// 确保 message_delta 的 usage 包含完整的 input_tokens 和 cache 相关字段
 			// 解决 AWS Bedrock 等上游返回的 message_delta 缺少这些字段的问题
 			if !shouldSkipClaudeMessageDeltaUsagePatch(info) {
-				data = patchClaudeMessageDeltaUsageData(data, buildMessageDeltaPatchUsage(&claudeResponse, claudeInfo))
+				data = patchClaudeMessageDeltaUsageData(data, buildMessageDeltaPatchUsage(frame, claudeInfo))
 			}
 		}
-		countClaudeStreamBillableTools(c, info, &claudeResponse)
-		helper.ClaudeChunkData(c, claudeResponse, data)
+		countClaudeStreamBillableTools(c, info, frame)
+		helper.ClaudeChunkData(c, *frame, data)
 	} else if info.RelayFormat == types.RelayFormatOpenAI {
-		response := StreamResponseClaude2OpenAI(&claudeResponse)
+		response := StreamResponseClaude2OpenAI(frame)
 
-		if !FormatClaudeResponseInfo(&claudeResponse, response, claudeInfo) {
+		if !FormatClaudeResponseInfo(frame, response, claudeInfo) {
 			return nil
 		}
 
-		countClaudeStreamBillableTools(c, info, &claudeResponse)
+		countClaudeStreamBillableTools(c, info, frame)
 
 		err = helper.ObjectData(c, response)
 		if err != nil {
@@ -207,22 +212,34 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		Usage:        &dto.Usage{},
 	}
 	var err *types.NewAPIError
-	messageStarted := false
+	messageStarted, messageStopped := false, false
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
-		err = HandleStreamResponseData(c, info, claudeInfo, data)
+		var frame dto.ClaudeResponse
+		err = handleStreamFrame(c, info, claudeInfo, data, &frame)
 		if err != nil {
 			sr.Stop(err)
 			return
 		}
-		messageStarted = messageStarted || claudeStreamMessageStarted(data)
+		if frame.Type == "message_start" && frame.Message != nil {
+			messageStarted = true
+		}
+		if messageStarted && frame.Type == "message_stop" {
+			messageStopped = true
+		}
 	})
 	if err != nil {
+		if messageStarted {
+			types.ErrOptionWithSkipRetry()(err)
+		}
 		return nil, err
 	}
 	if !messageStarted {
 		return nil, emptyClaudeStreamError()
 	}
 
+	if !messageStopped && info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonEOF {
+		info.StreamStatus.RecordError("Claude stream ended before message_stop")
+	}
 	HandleStreamFinalResponse(c, info, claudeInfo)
 	return claudeInfo.Usage, nil
 }
@@ -233,8 +250,8 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
-	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
-		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
+	if failure := claudeResponseError(&claudeResponse, httpResp); failure != nil {
+		return failure
 	}
 	maybeMarkClaudeRefusal(c, claudeResponse.StopReason)
 	if claudeInfo.Usage == nil {
