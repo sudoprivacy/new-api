@@ -7,6 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 )
 
@@ -21,6 +22,7 @@ type RetryParam struct {
 	ExhaustedChannels   []int
 	NonCapacityFailure  bool
 	coordinatedBindings map[int]string
+	TerminalError       *types.NewAPIError
 }
 
 func (p *RetryParam) GetRetry() int {

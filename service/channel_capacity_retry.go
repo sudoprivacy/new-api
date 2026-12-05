@@ -13,42 +13,60 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// A native pool can reject admission before starting inference. Only that
-// explicit response releases affinity. Ordinary 503s, timeouts and committed
-// streams do not establish that replay is safe. Explicit no-retry and pinned
-// channel policies remain authoritative.
-func RecordChannelCapacityFailure(c *gin.Context, err *types.NewAPIError, channelID int, param *RetryParam) bool {
-	if c == nil || param == nil || err == nil || channelID <= 0 || c.Writer.Written() ||
-		err.StatusCode != http.StatusServiceUnavailable ||
-		types.IsSkipRetryError(err) || ShouldSkipRetryAfterChannelAffinityFailure(c) {
-		return false
+// RecordChannelFailure keeps the public failure separate from each attempt's
+// audit and the evidence required by the reset coordinator.
+func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError, channelID int) {
+	admission := isNativeAdmissionFailure(err)
+	if !admission || !isProviderRateLimit(p.TerminalError) || types.IsSkipRetryError(err) {
+		p.TerminalError = err
 	}
-	if _, pinned := c.Get("specific_channel_id"); pinned {
+	_, pinned := c.Get("specific_channel_id")
+	if channelID <= 0 || types.IsSkipRetryError(err) || pinned || ShouldSkipRetryAfterChannelAffinityFailure(c) {
+		p.NonCapacityFailure = true
+		return
+	}
+
+	// A committed response and a provider limit cannot authorize a reset.
+	preAdmission := admission && !c.Writer.Written()
+	if !preAdmission {
+		p.NonCapacityFailure = true
+	}
+	if !admission && !isProviderRateLimit(err) {
+		return
+	}
+	// Within this request, do not resend to a channel that just refused it.
+	if !slices.Contains(p.ExhaustedChannels, channelID) {
+		p.ExhaustedChannels = append(p.ExhaustedChannels, channelID)
+	}
+	if preAdmission {
+		if p.coordinatedBindings == nil {
+			p.coordinatedBindings = make(map[int]string)
+		}
+		p.coordinatedBindings[channelID] = resetChannelBinding(
+			common.GetContextKeyString(c, constant.ContextKeyChannelBaseUrl),
+			common.GetContextKeyString(c, constant.ContextKeyChannelKey),
+		)
+		ClearCurrentChannelAffinityCache(c)
+	}
+}
+
+func isProviderRateLimit(err *types.NewAPIError) bool {
+	return err != nil && err.StatusCode == http.StatusTooManyRequests && err.ToClaudeError().Type == "upstream_rate_limit"
+}
+
+func isNativeAdmissionFailure(err *types.NewAPIError) bool {
+	if err == nil || err.StatusCode != http.StatusServiceUnavailable {
 		return false
 	}
 	var kind, message string
 	switch upstream := err.RelayError.(type) {
 	case types.ClaudeError:
 		kind, message = upstream.Type, upstream.Message
-	case types.OpenAIError: // Non-200 Claude replies use the shared HTTP error parser.
+	case types.OpenAIError:
 		kind, message = upstream.Type, upstream.Message
 	default:
 		return false
 	}
-	if kind != "api_error" || (message != "No available accounts" &&
-		!strings.HasPrefix(message, "No available accounts: ")) {
-		return false
-	}
-	if !slices.Contains(param.ExhaustedChannels, channelID) {
-		param.ExhaustedChannels = append(param.ExhaustedChannels, channelID)
-	}
-	if param.coordinatedBindings == nil {
-		param.coordinatedBindings = make(map[int]string)
-	}
-	param.coordinatedBindings[channelID] = resetChannelBinding(
-		common.GetContextKeyString(c, constant.ContextKeyChannelBaseUrl),
-		common.GetContextKeyString(c, constant.ContextKeyChannelKey),
-	)
-	ClearCurrentChannelAffinityCache(c)
-	return true
+	return (kind == "api_error" || kind == "no_available_accounts") &&
+		(message == "No available accounts" || strings.HasPrefix(message, "No available accounts: "))
 }
