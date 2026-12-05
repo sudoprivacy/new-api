@@ -215,10 +215,12 @@ func (e *NewAPIError) ToClaudeError() ClaudeError {
 	switch e.errorType {
 	case ErrorTypeOpenAIError:
 		if openAIError, ok := e.RelayError.(OpenAIError); ok {
-			result = ClaudeError{
-				Message: e.Error(),
-				Type:    fmt.Sprintf("%v", openAIError.Code),
+			// sudoapi: Claude envelopes may arrive through the shared HTTP error decoder.
+			kind := openAIError.Type
+			if openAIError.Code != nil {
+				kind = fmt.Sprint(openAIError.Code)
 			}
+			result = ClaudeError{Message: e.Error(), Type: kind}
 		}
 	case ErrorTypeClaudeError:
 		if claudeError, ok := e.RelayError.(ClaudeError); ok {
