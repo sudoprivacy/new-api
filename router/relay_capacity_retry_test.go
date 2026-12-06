@@ -37,11 +37,13 @@ func TestClaudeCapacityFailoverPreservesScopeAndAffinity(t *testing.T) {
 			samePriority        bool
 			stream              bool
 			interruptedStream   bool
+			finalReceipt        bool
 			terminalStreamError bool
 			wantStatus          int
 			wantPrimary         int32
 			wantFallback        int32
 		}{
+			{name: "interrupted_after_final_receipt", pinned: 42, stream: true, interruptedStream: true, finalReceipt: true, wantStatus: 200, wantPrimary: 1},
 			{name: "interrupted_after_output", pinned: 42, stream: true, interruptedStream: true, wantStatus: 200, wantPrimary: 1},
 			{name: "rate_limited_after_output", pinned: 42, stream: true, terminalStreamError: true, wantStatus: 200, wantPrimary: 1},
 			{name: "lower_priority_affinity", pinned: 74, wantStatus: 200, wantPrimary: 1, wantFallback: 1},
@@ -94,14 +96,16 @@ func TestClaudeCapacityFailoverPreservesScopeAndAffinity(t *testing.T) {
 					if test.stream {
 						w.Header().Set("Content-Type", "text/event-stream")
 						_, _ = io.WriteString(w, "event: message_start\ndata: "+`{"type":"message_start","message":{"id":"msg_capacity_fixture","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[],"usage":{"input_tokens":2,"output_tokens":0}}}`+"\n\nevent: content_block_delta\ndata: "+`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"RECOVERED"}}`+"\n\n")
-						if test.interruptedStream {
-							return
-						}
 						if test.terminalStreamError {
 							_, _ = io.WriteString(w, "event: error\ndata: "+`{"type":"error","error":{"type":"upstream_rate_limit","code":429,"message":"provider limit"}}`+"\n\n")
 							return
 						}
-						_, _ = io.WriteString(w, "event: message_delta\ndata: "+`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`+"\n\nevent: message_stop\ndata: "+`{"type":"message_stop"}`+"\n\n")
+						if !test.interruptedStream || test.finalReceipt {
+							_, _ = io.WriteString(w, "event: message_delta\ndata: "+`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`+"\n\n")
+						}
+						if !test.interruptedStream {
+							_, _ = io.WriteString(w, "event: message_stop\ndata: "+`{"type":"message_stop"}`+"\n\n")
+						}
 						return
 					}
 					_, _ = io.WriteString(w, `{"id":"msg_capacity_fixture","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"RECOVERED"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":1}}`)
@@ -181,8 +185,13 @@ func TestClaudeCapacityFailoverPreservesScopeAndAffinity(t *testing.T) {
 					require.Len(t, consumes, 1)
 					entry := consumes[0]
 					assert.Equal(t, 2, entry.PromptTokens)
-					assert.Zero(t, entry.CompletionTokens)
-					assert.Contains(t, entry.Other, `"usage_partial":true`)
+					if test.finalReceipt {
+						assert.Equal(t, 1, entry.CompletionTokens)
+						assert.NotContains(t, entry.Other, "usage_partial")
+					} else {
+						assert.Zero(t, entry.CompletionTokens)
+						assert.Contains(t, entry.Other, `"usage_partial":true`)
+					}
 					assert.NotContains(t, entry.Other, "usage_estimated")
 					assert.Positive(t, entry.Quota)
 					var billed model.User

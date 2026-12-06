@@ -23,6 +23,11 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+// InterruptedTextUsage opts an adaptor into settling usage alongside a delivery error.
+type InterruptedTextUsage struct {
+	Usage *dto.Usage
+}
+
 type ThinkingContentInfo struct {
 	IsFirstThinkingContent  bool
 	SendLastThinkingContent bool
