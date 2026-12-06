@@ -209,7 +209,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	if err != nil {
 		// sudoapi: Cancel synchronous upstream requests with their caller.
 		if canceled := c.Request.Context().Err(); canceled != nil && errors.Is(err, canceled) {
-			return claude.BeforeFirstMessageError(c, relaycommon.StreamEndReasonClientGone)
+			return claude.BeforeFirstMessageError(c, relaycommon.StreamEndReasonClientGone, canceled)
 		}
 		var rejected *types.NewAPIError
 		if errors.As(err, &rejected) {
