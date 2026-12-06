@@ -21,7 +21,8 @@ import (
 )
 
 // Both keys share a Redis cluster slot. Redis' TIME keeps replica clocks out
-// of the decision. An unrelated or abandoned trial never doubles the delay.
+// of the decision. A quiet pool stays gated until a successful real trial.
+// Only the trial lease expires. PERSIST upgrades gates written with an old TTL.
 var nativeCapacityState = redis.NewScript(`
 local tm = redis.call('TIME')
 local now = tonumber(tm[1])*1000 + math.floor(tonumber(tm[2])/1000)
@@ -39,7 +40,7 @@ if op == 'admit' then
         for _, k in ipairs(KEYS) do
             if redis.call('HEXISTS', k, 'until') == 1 then
                 redis.call('HSET', k, 'owner', owner, 'until', now+30000)
-                redis.call('PEXPIRE', k, 900000)
+                redis.call('PERSIST', k)
             end
         end
         return 2
@@ -51,11 +52,11 @@ for i, k in ipairs(KEYS) do
     local ours = held == owner
     if op == 'renew' and ours then
         redis.call('HSET', k, 'until', now+30000)
-        redis.call('PEXPIRE', k, 900000)
+        redis.call('PERSIST', k)
     elseif op == tostring(i) and (ours or redis.call('EXISTS', k) == 0) then
         local delay = math.min(300000, 2*tonumber(redis.call('HGET', k, 'delay') or '15000'))
         redis.call('HSET', k, 'delay', delay, 'until', now+delay, 'owner', '')
-        redis.call('PEXPIRE', k, 900000)
+        redis.call('PERSIST', k)
     elseif ours and op == 'success' then
         redis.call('DEL', k)
     elseif ours and op ~= 'renew' then
