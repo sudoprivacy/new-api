@@ -221,7 +221,10 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		return nil, err
 	}
 	if !messageStarted {
-		return nil, emptyClaudeStreamError()
+		if info.StreamStatus != nil {
+			c.Set("claude_before_first_message_reason", string(info.StreamStatus.EndReason))
+		}
+		return nil, beforeFirstClaudeMessageError(info.StreamStatus)
 	}
 
 	// A provider can deliver its final counters and stop_reason before the transport

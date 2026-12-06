@@ -19,7 +19,9 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/require"
 )
 
@@ -49,6 +51,7 @@ func TestCoordinatedClaudeResetThroughRealRelay(t *testing.T) {
 			var probes, claims, replays atomic.Int32
 			var merlionRecovered atomic.Bool
 			now := time.Now().UTC()
+			var fujiCalls atomic.Int32
 			makePeer := func(merlion bool) *httptest.Server {
 				return httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
@@ -58,6 +61,12 @@ func TestCoordinatedClaudeResetThroughRealRelay(t *testing.T) {
 								replays.Add(1)
 							}
 							_, _ = io.WriteString(w, `{"id":"msg_fixture","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"RECOVERED"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":1}}`)
+							return
+						}
+						if test.healthy && !merlion {
+							fujiCalls.Add(1)
+							w.WriteHeader(http.StatusServiceUnavailable)
+							_, _ = io.WriteString(w, `{"type":"error","error":{"type":"api_error","message":"No available accounts: no schedulable capacity"}}`)
 							return
 						}
 						w.WriteHeader(http.StatusServiceUnavailable)
@@ -118,6 +127,14 @@ func TestCoordinatedClaudeResetThroughRealRelay(t *testing.T) {
 			})
 			t.Setenv("SUDOAPI_RESET_COORDINATOR_PEERS", fmt.Sprintf(`{"110":{"origin":%q,"token":%q},"115":{"origin":%q,"token":%q}}`,
 				fuji.URL, token, merlion.URL, token))
+			if test.healthy {
+				redisServer := miniredis.RunT(t)
+				previous, enabled := common.RDB, common.RedisEnabled
+				client := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
+				common.RDB, common.RedisEnabled = client, true
+				t.Cleanup(func() { common.RDB, common.RedisEnabled = previous, enabled; _ = client.Close() })
+				t.Setenv("SUDOAPI_CAPACITY_COOLDOWN_ORIGINS", fuji.URL+" "+merlion.URL)
+			}
 			primary, fallback := int64(200), int64(100)
 			edgeHeaders := `{"CF-Access-Client-Id":"edge-service-id","cf-access-client-secret":"edge-service-secret","X-Unrelated-Header":"ignore","Authorization":"ignore"}`
 			require.NoError(t, model.BatchInsertChannels([]model.Channel{
@@ -140,6 +157,12 @@ func TestCoordinatedClaudeResetThroughRealRelay(t *testing.T) {
 			require.Equal(t, test.claims, claims.Load())
 			require.Equal(t, test.claims, replays.Load())
 			if test.healthy {
+				second := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+				second.Header = request.Header.Clone()
+				repeat := httptest.NewRecorder()
+				engine.ServeHTTP(repeat, second)
+				require.Equal(t, http.StatusOK, repeat.Code, repeat.Body.String())
+				require.EqualValues(t, 1, fujiCalls.Load(), "a second independent demand skipped the empty pool")
 				require.Zero(t, probes.Load())
 			} else {
 				require.Positive(t, probes.Load())

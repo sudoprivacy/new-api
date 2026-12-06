@@ -3,7 +3,6 @@
 package claude
 
 import (
-	"errors"
 	"net/http"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -13,11 +12,24 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func emptyClaudeStreamError() *types.NewAPIError {
-	// The upstream may still be working after the client disconnected. Retrying
-	// would start duplicate work; let the existing error path refund any reserve.
-	return types.NewErrorWithStatusCode(errors.New("upstream stream ended before a message was received"),
-		types.ErrorCodeEmptyResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+func beforeFirstClaudeMessageError(stream *relaycommon.StreamStatus) *types.NewAPIError {
+	// Preserve the first observed transport outcome. No receipt or safe retry exists here.
+	status, kind, message := http.StatusBadGateway, "upstream_stream_interrupted", "The upstream stream was interrupted before message_start."
+	if stream != nil {
+		switch stream.EndReason {
+		case relaycommon.StreamEndReasonClientGone:
+			status, kind, message = 499, "client_disconnected", "The downstream connection closed before message_start."
+		case relaycommon.StreamEndReasonTimeout:
+			status, kind, message = http.StatusGatewayTimeout, "upstream_stream_timeout", "The upstream stream timed out before message_start."
+		case relaycommon.StreamEndReasonScannerErr:
+			kind, message = "upstream_stream_read_error", "Reading the upstream stream failed before message_start."
+		case relaycommon.StreamEndReasonEOF:
+			kind, message = string(types.ErrorCodeEmptyResponse), "The upstream stream reached EOF before message_start."
+		case relaycommon.StreamEndReasonDone:
+			kind, message = string(types.ErrorCodeEmptyResponse), "The upstream stream finished before message_start."
+		}
+	}
+	return types.WithClaudeError(types.ClaudeError{Type: kind, Message: message}, status, types.ErrOptionWithSkipRetry())
 }
 
 func incompleteClaudeStreamError(c *gin.Context, stream *relaycommon.StreamStatus) *types.NewAPIError {
