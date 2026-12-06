@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -113,4 +114,23 @@ func TestNativeCapacityRequiresMatchingHTTPStatusAndType(t *testing.T) {
 		err := types.WithOpenAIError(types.OpenAIError{Type: tc.kind, Code: tc.code, Message: "upstream diagnostic"}, tc.status)
 		require.Equal(t, tc.scope, nativeCapacityScope(err))
 	}
+}
+
+func TestNativeCapacityDoesNotPermanentlyDisableTheChannel(t *testing.T) {
+	oldEnabled, oldKeywords := common.AutomaticDisableChannelEnabled, operation_setting.AutomaticDisableKeywords
+	t.Cleanup(func() {
+		common.AutomaticDisableChannelEnabled, operation_setting.AutomaticDisableKeywords = oldEnabled, oldKeywords
+	})
+	common.AutomaticDisableChannelEnabled, operation_setting.AutomaticDisableKeywords = true, []string{"admission"}
+	t.Setenv("SUDOAPI_CAPACITY_COOLDOWN_ORIGINS", "https://native.test")
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+	c.Set("channel_type", constant.ChannelTypeAnthropic)
+	common.SetContextKey(c, constant.ContextKeyChannelKey, "fixture")
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://native.test")
+	err := types.WithOpenAIError(types.OpenAIError{Message: "admission", Type: "api_error", Code: "native_pool_empty"}, 503)
+	require.True(t, ShouldDisableChannel(err))
+	require.False(t, ShouldDisableRelayChannel(c, err))
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://unconfigured.test")
+	require.True(t, ShouldDisableRelayChannel(c, err))
 }

@@ -201,6 +201,12 @@ func IsNativeModelUnavailable(c *gin.Context, failure *types.NewAPIError) bool {
 	return nativeCapacityScope(failure) == "2" && nativeCapacityBinding(c) != ""
 }
 
+// Recoverable native capacity uses a half-open trial instead of disabling the
+// route indefinitely, even if an operator generally auto-disables HTTP 503s.
+func ShouldDisableRelayChannel(c *gin.Context, failure *types.NewAPIError) bool {
+	return ShouldDisableChannel(failure) && (nativeCapacityScope(failure) == "" || nativeCapacityBinding(c) == "")
+}
+
 // Finish is called once for each acquired attempt, including local errors
 // before dispatch. Only explicit pre-admission capacity evidence opens a gate.
 func (a *NativeCapacityAttempt) Finish(failure *types.NewAPIError, committed, dispatched bool) {
