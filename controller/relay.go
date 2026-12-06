@@ -189,10 +189,13 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	previousChannelID := -1
 	resetReplayChannel := 0
 
+	var capacity *service.NativeCapacityAttempt
+	defer func() { capacity.Finish(nil, false, false) }()
 relayAttempts:
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
 		relayInfo.RetryIndex = retryParam.GetRetry()
-		channel, channelErr := getChannel(c, relayInfo, retryParam)
+		channel, selectedCapacity, channelErr := channelWithNativeCapacity(c, relayInfo, retryParam)
+		capacity = selectedCapacity
 		if channelErr != nil {
 			if channelErr != relayInfo.LastError {
 				retryParam.NonCapacityFailure = true
@@ -242,6 +245,9 @@ relayAttempts:
 		default:
 			newAPIError = relayHandler(c, relayInfo)
 		}
+
+		capacity.Finish(newAPIError, c.Writer.Written(), true)
+		capacity = nil
 
 		if newAPIError == nil {
 			relayInfo.LastError = nil
@@ -400,7 +406,7 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 }
 
 func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) bool {
-	if openaiErr == nil {
+	if openaiErr == nil || c.Writer.Written() {
 		return false
 	}
 	if service.ShouldSkipRetryAfterChannelAffinityFailure(c) {
@@ -460,6 +466,9 @@ func processChannelError(c *gin.Context, channelError types.ChannelError, err *t
 		}
 		other["error_type"] = err.GetErrorType()
 		other["error_code"] = err.GetErrorCode()
+		if reason := c.GetString("claude_before_first_message_reason"); reason != "" {
+			other["stream_status"] = map[string]string{"status": "error", "end_reason": reason, "phase": "before_message_start"}
+		}
 		other["status_code"] = err.StatusCode
 		other["channel_id"] = channelId
 		other["channel_name"] = c.GetString("channel_name")

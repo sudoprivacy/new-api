@@ -192,3 +192,42 @@ func TestIncompleteClaudeStreamReason(t *testing.T) {
 		assert.True(t, types.IsSkipRetryError(err))
 	}
 }
+
+func TestIncidentBeforeFirstMessageReason(t *testing.T) {
+	old := constant.StreamingTimeout
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	for _, tc := range []struct {
+		name string
+		why  relaycommon.StreamEndReason
+	}{
+		{"caller_cancel", relaycommon.StreamEndReasonClientGone},
+		{"read_deadline", relaycommon.StreamEndReasonTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			constant.StreamingTimeout = 1
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(ctx)
+			r, w := io.Pipe()
+			defer w.Close()
+			if tc.why == relaycommon.StreamEndReasonClientGone {
+				cancel()
+			}
+			ri := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "fixture"}, DisablePing: true}
+			usage, err := ClaudeStreamHandler(c, &http.Response{StatusCode: 200, Header: make(http.Header), Body: r}, ri)
+			require.NotNil(t, err)
+			require.Nil(t, usage)
+			require.Equal(t, tc.why, ri.StreamStatus.EndReason)
+			if tc.why == relaycommon.StreamEndReasonClientGone {
+				require.Equal(t, 499, err.StatusCode)
+				require.Equal(t, "client_disconnected", string(err.GetErrorCode()))
+			} else {
+				require.Equal(t, http.StatusGatewayTimeout, err.StatusCode)
+				require.Equal(t, "upstream_stream_timeout", string(err.GetErrorCode()))
+			}
+			require.True(t, types.IsSkipRetryError(err))
+			t.Logf("observed=%s reported=%d/%s usage=nil", ri.StreamStatus.EndReason, err.StatusCode, err.GetErrorCode())
+		})
+	}
+}
