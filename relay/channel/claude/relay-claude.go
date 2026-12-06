@@ -122,7 +122,9 @@ func handleStreamFrame(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *
 			}
 		}
 		countClaudeStreamBillableTools(c, info, frame)
-		helper.ClaudeChunkData(c, *frame, data)
+		if err := helper.ClaudeChunkData(c, *frame, data); err != nil {
+			return downstreamWriteError(err)
+		}
 	} else if info.RelayFormat == types.RelayFormatOpenAI {
 		response := StreamResponseClaude2OpenAI(frame)
 
@@ -134,7 +136,7 @@ func handleStreamFrame(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *
 
 		err = helper.ObjectData(c, response)
 		if err != nil {
-			logger.LogError(c, "send_stream_response_failed: "+err.Error())
+			return downstreamWriteError(err)
 		}
 	}
 	return nil
@@ -157,7 +159,7 @@ func countClaudeStreamBillableTools(c *gin.Context, info *relaycommon.RelayInfo,
 	}
 }
 
-func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
+func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) *types.NewAPIError {
 	finalizeClaudeStreamUsage(c, info, claudeInfo)
 
 	if info.RelayFormat == types.RelayFormatOpenAI {
@@ -172,11 +174,14 @@ func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, clau
 			response := helper.GenerateFinalUsageResponse(claudeInfo.ResponseId, claudeInfo.Created, info.UpstreamModelName, openAIUsage)
 			err := helper.ObjectData(c, response)
 			if err != nil {
-				common.SysLog("send final response failed: " + err.Error())
+				return downstreamWriteError(err)
 			}
 		}
-		helper.Done(c)
+		if err := helper.StringData(c, "[DONE]"); err != nil {
+			return downstreamWriteError(err)
+		}
 	}
+	return nil
 }
 
 func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (*dto.Usage, *types.NewAPIError) {
@@ -192,7 +197,8 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		var frame dto.ClaudeResponse
 		err = handleStreamFrame(c, info, claudeInfo, data, &frame)
-		if err != nil {
+		// Upstream usage in this very frame remains valid if its downstream write fails.
+		if err != nil && !isStreamDeliveryFailure(err) {
 			sr.Stop(err)
 			return
 		}
@@ -211,10 +217,14 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		}
 		if messageStarted && frame.Type == "message_stop" {
 			messageStopped = true
+		}
+		if err != nil {
+			sr.Stop(err)
+		} else if messageStopped {
 			sr.Done()
 		}
 	})
-	if err != nil {
+	if err != nil && (!isStreamDeliveryFailure(err) || !messageStarted) {
 		if messageStarted {
 			types.ErrOptionWithSkipRetry()(err)
 		}
@@ -230,13 +240,20 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	// A provider can deliver its final counters and stop_reason before the transport
 	// loses message_stop. Preserve the complete receipt alongside the delivery error.
 	claudeInfo.Usage.Partial = !inputReported || !(terminalUsageReported || (messageStopped && outputReported))
+	if err != nil {
+		finalizeClaudeStreamUsage(c, info, claudeInfo)
+		return claudeInfo.Usage, err
+	}
 	if !messageStopped {
 		failure := incompleteClaudeStreamError(c, info.StreamStatus)
 		finalizeClaudeStreamUsage(c, info, claudeInfo)
 		return claudeInfo.Usage, failure
 	}
-	HandleStreamFinalResponse(c, info, claudeInfo)
-	return claudeInfo.Usage, nil
+	failure := HandleStreamFinalResponse(c, info, claudeInfo)
+	if failure != nil {
+		info.StreamStatus.RecordError(failure.Error())
+	}
+	return claudeInfo.Usage, failure
 }
 
 func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, httpResp *http.Response, data []byte) *types.NewAPIError {
