@@ -30,12 +30,14 @@ func TestCoordinatedClaudeResetThroughRealRelay(t *testing.T) {
 		name      string
 		healthy   bool
 		modelOnly bool
+		path      string
 		unknown   bool
 		wantCode  int
 		claims    int32
 	}{
 		{name: "existing_capacity_before_spending", healthy: true, wantCode: 200},
 		{name: "unsupported_model_uses_other_pool", healthy: true, modelOnly: true, wantCode: 200},
+		{name: "chat_completion_model_only", healthy: true, modelOnly: true, path: "/v1/chat/completions", wantCode: 200},
 		{name: "unknown_evidence_preserves_credits", unknown: true, wantCode: 503},
 		{name: "earliest_expiry_then_single_replay", wantCode: 200, claims: 1},
 	} {
@@ -155,16 +157,24 @@ func TestCoordinatedClaudeResetThroughRealRelay(t *testing.T) {
 			engine := gin.New()
 			SetRelayRouter(engine)
 			body := `{"model":"claude-sonnet-4-6","max_tokens":8,"messages":[{"role":"user","content":"Fixture task"}]}`
-			request := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+			path := test.path
+			if path == "" {
+				path = "/v1/messages"
+			}
+			request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 			request.Header.Set("Content-Type", "application/json")
-			request.Header.Set("x-api-key", "coordinatedresetfixturekey")
+			if path == "/v1/messages" {
+				request.Header.Set("x-api-key", "coordinatedresetfixturekey")
+			} else {
+				request.Header.Set("Authorization", "Bearer sk-coordinatedresetfixturekey")
+			}
 			response := httptest.NewRecorder()
 			engine.ServeHTTP(response, request)
 			require.Equal(t, test.wantCode, response.Code, response.Body.String())
 			require.Equal(t, test.claims, claims.Load())
 			require.Equal(t, test.claims, replays.Load())
 			if test.healthy {
-				second := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+				second := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 				second.Header = request.Header.Clone()
 				repeat := httptest.NewRecorder()
 				engine.ServeHTTP(repeat, second)
