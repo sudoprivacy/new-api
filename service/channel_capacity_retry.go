@@ -16,7 +16,8 @@ import (
 // RecordChannelFailure keeps the public failure separate from each attempt's
 // audit and the evidence required by the reset coordinator.
 func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError, channelID int) {
-	admission := isNativeAdmissionFailure(err)
+	modelUnavailable := IsNativeModelUnavailable(c, err)
+	admission := !modelUnavailable && isNativeAdmissionFailure(err)
 	if !admission || !isProviderRateLimit(p.TerminalError) || types.IsSkipRetryError(err) {
 		p.TerminalError = err
 	}
@@ -31,7 +32,7 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	if !preAdmission {
 		p.NonCapacityFailure = true
 	}
-	if !admission && !isProviderRateLimit(err) {
+	if !admission && !isProviderRateLimit(err) && !modelUnavailable {
 		return
 	}
 	// Within this request, do not resend to a channel that just refused it.

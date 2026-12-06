@@ -27,13 +27,15 @@ import (
 
 func TestCoordinatedClaudeResetThroughRealRelay(t *testing.T) {
 	for _, test := range []struct {
-		name     string
-		healthy  bool
-		unknown  bool
-		wantCode int
-		claims   int32
+		name      string
+		healthy   bool
+		modelOnly bool
+		unknown   bool
+		wantCode  int
+		claims    int32
 	}{
 		{name: "existing_capacity_before_spending", healthy: true, wantCode: 200},
+		{name: "unsupported_model_uses_other_pool", healthy: true, modelOnly: true, wantCode: 200},
 		{name: "unknown_evidence_preserves_credits", unknown: true, wantCode: 503},
 		{name: "earliest_expiry_then_single_replay", wantCode: 200, claims: 1},
 	} {
@@ -65,8 +67,13 @@ func TestCoordinatedClaudeResetThroughRealRelay(t *testing.T) {
 						}
 						if test.healthy && !merlion {
 							fujiCalls.Add(1)
+							if test.modelOnly {
+								w.WriteHeader(http.StatusNotFound)
+								_, _ = io.WriteString(w, `{"type":"error","error":{"type":"model_not_found","code":"native_model_unavailable","message":"Model is not supported by any configured account in this group"}}`)
+								return
+							}
 							w.WriteHeader(http.StatusServiceUnavailable)
-							_, _ = io.WriteString(w, `{"type":"error","error":{"type":"api_error","message":"No available accounts: no schedulable capacity"}}`)
+							_, _ = io.WriteString(w, `{"type":"error","error":{"type":"api_error","code":"native_pool_empty","message":"No available accounts: no available accounts"}}`)
 							return
 						}
 						w.WriteHeader(http.StatusServiceUnavailable)

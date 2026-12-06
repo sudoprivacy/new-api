@@ -57,7 +57,9 @@ for i, k in ipairs(KEYS) do
         local delay = math.min(300000, 2*tonumber(redis.call('HGET', k, 'delay') or '15000'))
         redis.call('HSET', k, 'delay', delay, 'until', now+delay, 'owner', '')
         redis.call('PERSIST', k)
-    elseif ours and op == 'success' then
+    elseif ours and (op == 'success' or (i == 1 and op == '2')) then
+        -- A model-only refusal proves the credential has accounts again.
+        -- Retire the pool gate only if this request owns its half-open lease.
         redis.call('DEL', k)
     elseif ours and op ~= 'renew' then
         redis.call('HSET', k, 'owner', '', 'until', now+30000)
@@ -71,7 +73,6 @@ type NativeCapacityAttempt struct {
 	id    string
 	trial bool
 	stop  chan struct{}
-	model string
 }
 
 // The production release mounts Ladder's reviewed routing policy. Load its immutable
@@ -108,23 +109,35 @@ func nativeCapacityOriginAllowed(id int, origin string) bool {
 	return configuredCapacityOrigins()[id] == origin
 }
 
-// Opt in only known native origins. Scope always includes the actual native
-// credential. Two private accounts on the same host cannot poison each other.
-func BeginNativeCapacityAttempt(c *gin.Context, model string) (*NativeCapacityAttempt, bool) {
+// A native diagnosis applies only to the same credential and reviewed route.
+func nativeCapacityBinding(c *gin.Context) string {
+	if c == nil || c.Request == nil || c.Request.URL == nil {
+		return ""
+	}
 	origin := strings.TrimRight(common.GetContextKeyString(c, constant.ContextKeyChannelBaseUrl), "/")
 	key := common.GetContextKeyString(c, constant.ContextKeyChannelKey)
-	if !common.RedisEnabled || common.RDB == nil || key == "" || model == "" || !strings.HasPrefix(origin, "https://") ||
-		c.GetInt("channel_type") != constant.ChannelTypeAnthropic ||
+	if key == "" || !strings.HasPrefix(origin, "https://") || c.GetInt("channel_type") != constant.ChannelTypeAnthropic ||
 		!nativeCapacityOriginAllowed(c.GetInt("channel_id"), origin) {
-		return nil, true
+		return ""
 	}
 	switch c.Request.URL.Path {
 	case "/v1/messages", "/v1/chat/completions", "/v1/responses":
+		return resetChannelBinding(origin, key)
 	default:
+		return ""
+	}
+}
+
+func BeginNativeCapacityAttempt(c *gin.Context, model string) (*NativeCapacityAttempt, bool) {
+	if !common.RedisEnabled || common.RDB == nil || model == "" {
 		return nil, true
 	}
-	prefix := "native-capacity:{" + resetChannelBinding(origin, key) + "}:"
-	attempt := &NativeCapacityAttempt{keys: []string{prefix + "pool", prefix + "model:" + resetChannelBinding(strconv.Itoa(c.GetInt("channel_id")), model)}, id: uuid.NewString(), model: model}
+	binding := nativeCapacityBinding(c)
+	if binding == "" {
+		return nil, true
+	}
+	prefix := "native-capacity:{" + binding + "}:"
+	attempt := &NativeCapacityAttempt{keys: []string{prefix + "pool", prefix + "model:" + resetChannelBinding(strconv.Itoa(c.GetInt("channel_id")), model)}, id: uuid.NewString()}
 	state, err := attempt.run(c.Request.Context(), "admit")
 	if err != nil {
 		// The native scheduler remains authoritative on a cache outage.
@@ -162,17 +175,29 @@ func (a *NativeCapacityAttempt) keepLease(ctx context.Context) {
 	}
 }
 
-func nativeCapacityScope(failure *types.NewAPIError, model string) string {
-	if !isNativeAdmissionFailure(failure) {
+// Only the native scheduler can establish scope. The generic public 503 is
+// also emitted for failed affinity, restrictions and lookup failures.
+func nativeCapacityScope(failure *types.NewAPIError) string {
+	if failure == nil {
 		return ""
 	}
-	switch failure.ToClaudeError().Message {
-	case "No available accounts: no schedulable capacity":
-		return "1"
-	case "No available accounts: no available accounts supporting model: " + model:
-		return "2"
+	switch failure.GetErrorCode() {
+	case "native_pool_empty":
+		if failure.StatusCode == http.StatusServiceUnavailable && failure.ToOpenAIError().Type == "api_error" {
+			return "1"
+		}
+	case "native_model_unavailable":
+		kind := failure.ToOpenAIError().Type
+		if (failure.StatusCode == http.StatusNotFound && kind == "model_not_found") ||
+			(failure.StatusCode == http.StatusServiceUnavailable && kind == "api_error") {
+			return "2"
+		}
 	}
 	return ""
+}
+
+func IsNativeModelUnavailable(c *gin.Context, failure *types.NewAPIError) bool {
+	return nativeCapacityScope(failure) == "2" && nativeCapacityBinding(c) != ""
 }
 
 // Finish is called once for each acquired attempt, including local errors
@@ -186,7 +211,7 @@ func (a *NativeCapacityAttempt) Finish(failure *types.NewAPIError, committed, di
 	}
 	op := ""
 	if dispatched && !committed {
-		op = nativeCapacityScope(failure, a.model)
+		op = nativeCapacityScope(failure)
 	}
 	if op == "" && a.trial {
 		op = "release"
