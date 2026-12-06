@@ -3292,6 +3292,8 @@
     "parameter.": "パラメーター。",
     "Parameters": "パラメータ",
     "Parsed {{count}} service account file(s)": "__ PH_0 __サービスアカウントファイルを解析しました",
+    "Partial usage (estimated)": "部分使用量（推定）",
+    "Partial usage (upstream counters)": "部分使用量（プロバイダーの報告値）",
     "Partial Submission": "部分送信",
     "Pass Headers": "ヘッダーをパススルー",
     "Pass request body directly to upstream": "リクエストボディを直接アップストリームに渡す",

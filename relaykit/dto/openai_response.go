@@ -245,6 +245,9 @@ type Usage struct {
 
 	// sudoapi: Quota in chat completions usage for sudowork.
 	Quota int `json:"quota,omitempty"`
+
+	// Partial marks a usage snapshot obtained without a complete upstream result.
+	Partial bool `json:"-"`
 }
 
 type OpenAIVideoResponse struct {

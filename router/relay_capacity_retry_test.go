@@ -36,11 +36,13 @@ func TestClaudeCapacityFailoverPreservesScopeAndAffinity(t *testing.T) {
 			skipRetry           bool
 			samePriority        bool
 			stream              bool
+			interruptedStream   bool
 			terminalStreamError bool
 			wantStatus          int
 			wantPrimary         int32
 			wantFallback        int32
 		}{
+			{name: "interrupted_after_output", pinned: 42, stream: true, interruptedStream: true, wantStatus: 200, wantPrimary: 1},
 			{name: "rate_limited_after_output", pinned: 42, stream: true, terminalStreamError: true, wantStatus: 200, wantPrimary: 1},
 			{name: "lower_priority_affinity", pinned: 74, wantStatus: 200, wantPrimary: 1, wantFallback: 1},
 			{name: "lower_priority_stream", pinned: 74, stream: true, wantStatus: 200, wantPrimary: 1, wantFallback: 1},
@@ -92,6 +94,9 @@ func TestClaudeCapacityFailoverPreservesScopeAndAffinity(t *testing.T) {
 					if test.stream {
 						w.Header().Set("Content-Type", "text/event-stream")
 						_, _ = io.WriteString(w, "event: message_start\ndata: "+`{"type":"message_start","message":{"id":"msg_capacity_fixture","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[],"usage":{"input_tokens":2,"output_tokens":0}}}`+"\n\nevent: content_block_delta\ndata: "+`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"RECOVERED"}}`+"\n\n")
+						if test.interruptedStream {
+							return
+						}
 						if test.terminalStreamError {
 							_, _ = io.WriteString(w, "event: error\ndata: "+`{"type":"error","error":{"type":"upstream_rate_limit","code":429,"message":"provider limit"}}`+"\n\n")
 							return
@@ -139,7 +144,13 @@ func TestClaudeCapacityFailoverPreservesScopeAndAffinity(t *testing.T) {
 				model.InitChannelCache()
 				user := model.User{Username: "capacity-fixture-user", Status: common.UserStatusEnabled, Group: "default", Quota: 10000000}
 				require.NoError(t, model.DB.Create(&user).Error)
-				require.NoError(t, model.DB.Create(&model.Token{UserId: user.Id, Key: "capacityfixturekey", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}).Error)
+				token := model.Token{UserId: user.Id, Key: "capacityfixturekey", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}
+				if test.interruptedStream {
+					// Exercise a real reservation, partial settlement, and deferred error refund.
+					token.UnlimitedQuota = false
+					token.RemainQuota = 10000
+				}
+				require.NoError(t, model.DB.Create(&token).Error)
 				body := `{"model":"claude-sonnet-4-6","stream":` + fmt.Sprint(test.stream) + `,"max_tokens":8,"metadata":{"user_id":"` + t.Name() + `"},"messages":[{"role":"user","content":"Fixture task"}]}`
 				seed, _ := gin.CreateTestContext(httptest.NewRecorder())
 				seed.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
@@ -160,7 +171,28 @@ func TestClaudeCapacityFailoverPreservesScopeAndAffinity(t *testing.T) {
 				bound, found := service.GetPreferredChannelByAffinity(verify, "claude-sonnet-4-6", "default")
 				var consumes []model.Log
 				require.NoError(t, model.DB.Where("type = ?", model.LogTypeConsume).Find(&consumes).Error)
-				if test.terminalStreamError {
+				if test.interruptedStream {
+					result := response.Body.String()
+					assert.Equal(t, 1, strings.Count(result, "RECOVERED"))
+					assert.Equal(t, 1, strings.Count(result, "upstream_stream_interrupted"))
+					assert.Contains(t, result, `"code":502`)
+					assert.NotContains(t, result, "event: message_stop")
+					assert.Equal(t, 1, strings.Count(result, "event:error"))
+					require.Len(t, consumes, 1)
+					entry := consumes[0]
+					assert.Equal(t, 2, entry.PromptTokens)
+					assert.Zero(t, entry.CompletionTokens)
+					assert.Contains(t, entry.Other, `"usage_partial":true`)
+					assert.NotContains(t, entry.Other, "usage_estimated")
+					assert.Positive(t, entry.Quota)
+					var billed model.User
+					require.NoError(t, model.DB.First(&billed, user.Id).Error)
+					assert.EqualValues(t, entry.Quota, user.Quota-billed.Quota)
+					var charged model.Token
+					require.NoError(t, model.DB.First(&charged, token.Id).Error)
+					assert.EqualValues(t, entry.Quota, token.RemainQuota-charged.RemainQuota)
+					assert.EqualValues(t, entry.Quota, charged.UsedQuota)
+				} else if test.terminalStreamError {
 					body := response.Body.String()
 					assert.Equal(t, 1, strings.Count(body, "RECOVERED"))
 					assert.Contains(t, body, `"code":429`)
@@ -177,6 +209,7 @@ func TestClaudeCapacityFailoverPreservesScopeAndAffinity(t *testing.T) {
 					assert.Equal(t, winner, bound, "subsequent turns must retain the successful pool")
 					require.Len(t, consumes, 1, "only the successful inference can be billed")
 					assert.Equal(t, winner, consumes[0].ChannelId)
+					assert.NotContains(t, consumes[0].Other, "usage_partial")
 				} else {
 					assert.Empty(t, consumes)
 					if test.fallbackStatus != 0 {

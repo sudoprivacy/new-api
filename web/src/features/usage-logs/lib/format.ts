@@ -167,6 +167,13 @@ export function parseLogOther(other: string): LogOtherData | null {
   }
 }
 
+export function partialUsageLabel(other: LogOtherData | null) {
+  if (!other?.usage_partial) return null
+  return other.usage_estimated
+    ? 'Partial usage (estimated)'
+    : 'Partial usage (upstream counters)'
+}
+
 export function getReasoningEffortVariant(
   effort: string | undefined
 ): StatusBadgeProps['variant'] {

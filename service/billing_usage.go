@@ -64,6 +64,18 @@ func appendUsageBillingPathForLog(other map[string]interface{}, isLocalCountToke
 		other["admin_info"] = adminInfo
 	}
 	adminInfo["usage_billing_path"] = usageBillingPathForLog(isLocalCountTokens, usage)
+	if usage != nil && usage.Partial {
+		// Expose completeness independently of the pricing source, including
+		// on owner-visible logs where admin_info is stripped.
+		other["usage_partial"] = true
+		estimated := isLocalCountTokens
+		if usage.BillingUsage != nil {
+			estimated = usage.BillingUsage.Estimated
+		}
+		if estimated {
+			other["usage_estimated"] = true
+		}
+	}
 }
 
 func usageFromBillingUsage(usage *dto.Usage) (*dto.Usage, bool) {
