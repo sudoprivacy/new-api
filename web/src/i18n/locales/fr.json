@@ -3292,6 +3292,8 @@
     "parameter.": "paramètre.",
     "Parameters": "Paramètres",
     "Parsed {{count}} service account file(s)": "{{count}} fichier(s) de compte de service analysé(s)",
+    "Partial usage (estimated)": "Utilisation partielle (estimation)",
+    "Partial usage (upstream counters)": "Utilisation partielle (compteurs du fournisseur)",
     "Partial Submission": "Soumission partielle",
     "Pass Headers": "Transmettre les en-têtes",
     "Pass request body directly to upstream": "Transmettre le corps de la requête directement à l'upstream",

@@ -3295,6 +3295,8 @@
     "parameter.": "参数。",
     "Parameters": "参数",
     "Parsed {{count}} service account file(s)": "已解析 {{count}} 个服务账号文件",
+    "Partial usage (estimated)": "部分用量（估算）",
+    "Partial usage (upstream counters)": "部分用量（上游报告）",
     "Partial Submission": "部分提交确认",
     "Pass Headers": "透传请求头",
     "Pass request body directly to upstream": "将请求体直接传递给上游",

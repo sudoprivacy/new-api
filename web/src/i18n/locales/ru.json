@@ -3292,6 +3292,8 @@
     "parameter.": "параметр.",
     "Parameters": "Параметры",
     "Parsed {{count}} service account file(s)": "Проанализировано файлов сервисного аккаунта {{count}}",
+    "Partial usage (estimated)": "Частичный расход (оценка)",
+    "Partial usage (upstream counters)": "Частичный расход (данные провайдера)",
     "Partial Submission": "Частичная отправка",
     "Pass Headers": "Пропустить заголовки",
     "Pass request body directly to upstream": "Передать тело запроса напрямую вышестоящему серверу",

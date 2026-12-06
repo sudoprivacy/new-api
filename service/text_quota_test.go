@@ -416,6 +416,34 @@ func TestAppendUsageBillingPathForLogWritesAdminInfo(t *testing.T) {
 	require.Equal(t, usageBillingPathLocal, adminInfo["usage_billing_path"])
 }
 
+func TestPartialUsageLogProvenance(t *testing.T) {
+	billing := dto.NewClaudeMessagesBillingUsage(&dto.ClaudeUsage{InputTokens: 2})
+	for _, tc := range []struct {
+		name                      string
+		partial, local, estimated bool
+		receipt                   *dto.BillingUsage
+		wantEstimate              bool
+	}{
+		{"complete", false, false, false, billing, false},
+		{"provider counters", true, true, false, billing, false},
+		{"estimated billing receipt", true, true, true, billing, true},
+		{"local fallback", true, true, false, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			usage := &dto.Usage{Partial: tc.partial, BillingUsage: tc.receipt}
+			if tc.receipt != nil {
+				copy := *tc.receipt
+				copy.Estimated = tc.estimated
+				usage.BillingUsage = &copy
+			}
+			other := map[string]interface{}{}
+			appendUsageBillingPathForLog(other, tc.local, usage)
+			require.Equal(t, tc.partial, other["usage_partial"] == true)
+			require.Equal(t, tc.wantEstimate, other["usage_estimated"] == true)
+		})
+	}
+}
+
 func TestCacheWriteTokensTotal(t *testing.T) {
 	t.Run("split cache creation", func(t *testing.T) {
 		summary := textQuotaSummary{

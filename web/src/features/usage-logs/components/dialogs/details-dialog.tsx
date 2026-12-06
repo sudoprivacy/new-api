@@ -66,6 +66,7 @@ import { cn } from '@/lib/utils'
 import type { UsageLog } from '../../data/schema'
 import {
   parseLogOther,
+  partialUsageLabel,
   getParamOverrideActionLabel,
   parseAuditLine,
   decodeBillingExprB64,
@@ -385,6 +386,9 @@ function BillingBreakdown(props: {
       value: fmtPrice(other.audio_input_price),
     })
   }
+
+  const partialLabel = partialUsageLabel(other)
+  if (partialLabel) rows.push({ label: t('Usage'), value: t(partialLabel) })
 
   if (isAdmin && other.admin_info) {
     rows.push({

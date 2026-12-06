@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/model_setting"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 func stopReasonClaude2OpenAI(reason string) string {
@@ -157,34 +158,9 @@ func countClaudeStreamBillableTools(c *gin.Context, info *relaycommon.RelayInfo,
 }
 
 func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
-	if claudeInfo.Usage.PromptTokens == 0 {
-		//上游出错
-	}
-	if claudeInfo.Usage.CompletionTokens == 0 || !claudeInfo.Done {
-		if common.DebugEnabled {
-			common.SysLog("claude response usage is not complete, maybe upstream error")
-		}
-		// 只补缺失字段，不整份覆盖——保留 message_start 已拿到的 cache 字段
-		fallback := service.ResponseText2Usage(c, claudeInfo.ResponseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
-		if claudeInfo.Usage.CompletionTokens == 0 ||
-			(!claudeInfo.Done && fallback.CompletionTokens > claudeInfo.Usage.CompletionTokens) {
-			claudeInfo.Usage.CompletionTokens = fallback.CompletionTokens
-		}
-		if claudeInfo.Usage.PromptTokens == 0 {
-			claudeInfo.Usage.PromptTokens = fallback.PromptTokens
-		}
-		claudeInfo.Usage.TotalTokens = claudeInfo.Usage.PromptTokens + claudeInfo.Usage.CompletionTokens
-	}
-	if claudeInfo.Usage != nil {
-		claudeInfo.Usage.UsageSemantic = "anthropic"
-	}
-	if claudeInfo.Usage != nil && claudeInfo.Usage.BillingUsage == nil {
-		claudeInfo.Usage.BillingUsage = dto.NewClaudeMessagesBillingUsage(buildMessageDeltaPatchUsage(nil, claudeInfo))
-	}
+	finalizeClaudeStreamUsage(c, info, claudeInfo)
 
-	if info.RelayFormat == types.RelayFormatClaude {
-		//
-	} else if info.RelayFormat == types.RelayFormatOpenAI {
+	if info.RelayFormat == types.RelayFormatOpenAI {
 		if info.ShouldIncludeUsage {
 			openAIUsage := buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage)
 
@@ -212,7 +188,7 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		Usage:        &dto.Usage{},
 	}
 	var err *types.NewAPIError
-	messageStarted, messageStopped := false, false
+	var messageStarted, messageStopped, inputReported, outputFinal bool
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		var frame dto.ClaudeResponse
 		err = handleStreamFrame(c, info, claudeInfo, data, &frame)
@@ -222,9 +198,15 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		}
 		if frame.Type == "message_start" && frame.Message != nil {
 			messageStarted = true
+			inputReported = gjson.Get(data, "message.usage.input_tokens").Type == gjson.Number
+		}
+		if messageStarted && frame.Type == "message_delta" && frame.Usage != nil {
+			inputReported = inputReported || gjson.Get(data, "usage.input_tokens").Type == gjson.Number
+			outputFinal = outputFinal || gjson.Get(data, "usage.output_tokens").Type == gjson.Number
 		}
 		if messageStarted && frame.Type == "message_stop" {
 			messageStopped = true
+			sr.Done()
 		}
 	})
 	if err != nil {
@@ -237,8 +219,11 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		return nil, emptyClaudeStreamError()
 	}
 
-	if !messageStopped && info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonEOF {
-		info.StreamStatus.RecordError("Claude stream ended before message_stop")
+	claudeInfo.Usage.Partial = !messageStopped || !inputReported || !outputFinal
+	if !messageStopped {
+		failure := incompleteClaudeStreamError(c, info.StreamStatus)
+		finalizeClaudeStreamUsage(c, info, claudeInfo)
+		return claudeInfo.Usage, failure
 	}
 	HandleStreamFinalResponse(c, info, claudeInfo)
 	return claudeInfo.Usage, nil

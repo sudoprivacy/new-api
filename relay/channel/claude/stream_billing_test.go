@@ -3,11 +3,14 @@
 package claude
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -46,8 +49,13 @@ func TestClaudeInterruptedStreamPreservesReportedUsage(t *testing.T) {
 	body := "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_test\",\"model\":\"claude-opus-5\",\"usage\":{\"input_tokens\":2,\"output_tokens\":1,\"cache_read_input_tokens\":500}}}\n\n"
 	resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
 	usage, err := ClaudeStreamHandler(c, resp, info)
-	require.Nil(t, err)
+	require.NotNil(t, err)
+	require.Equal(t, http.StatusBadGateway, err.StatusCode)
+	require.True(t, types.IsSkipRetryError(err))
 	require.NotNil(t, usage)
+	assert.True(t, usage.Partial)
+	assert.Equal(t, 1, usage.CompletionTokens)
+	assert.False(t, usage.BillingUsage.Estimated)
 	assert.Equal(t, 2, usage.PromptTokens)
 	assert.Equal(t, 500, usage.PromptTokensDetails.CachedTokens)
 	require.True(t, info.StreamStatus.HasErrors())
@@ -94,5 +102,92 @@ func TestClaudeJSONFailureUsesHTTPStatusWhenAvailable(t *testing.T) {
 		require.NotNil(t, err)
 		require.Equal(t, tc.want, err.StatusCode)
 		require.Equal(t, "upstream_rate_limit", err.ToClaudeError().Type)
+	}
+}
+
+func TestClaudeStreamDeliveryAndReceipt(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	const start = `data: {"type":"message_start","message":{"id":"fixture","model":"claude-example","usage":{"input_tokens":4,"cache_creation_input_tokens":1000,"cache_creation":{"ephemeral_1h_input_tokens":1000},"output_tokens":1}}}`
+	const noCounters = `data: {"type":"message_start","message":{"id":"fixture","model":"claude-example"}}`
+	const text = `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial response"}}`
+	const delta = `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}`
+	const noOutput = `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{}}`
+	const stop = `data: {"type":"message_stop"}`
+	for _, tc := range []struct {
+		name                                   string
+		frames                                 []string
+		reset, interrupted, partial, estimated bool
+	}{
+		{"reader reset", []string{start, text}, true, true, true, false},
+		{"EOF after last usage", []string{start, text, delta}, false, true, true, false},
+		{"full receipt", []string{start, text, delta, stop}, false, false, false, false},
+		{"missing final receipt", []string{start, text, stop}, false, false, true, false},
+		{"empty final receipt", []string{start, text, noOutput, stop}, false, false, true, false},
+		{"missing input receipt", []string{noCounters, text, delta, stop}, false, false, true, false},
+		{"local estimate", []string{noCounters, text}, false, true, true, true},
+	} {
+		for _, format := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAI} {
+			t.Run(tc.name+"/"+string(format), func(t *testing.T) {
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+				info := &relaycommon.RelayInfo{RelayFormat: format, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-example"}, ShouldIncludeUsage: true}
+				info.SetEstimatePromptTokens(42)
+				var reader io.Reader = strings.NewReader(strings.Join(tc.frames, "\n\n") + "\n\n")
+				if tc.reset {
+					reader = io.MultiReader(reader, iotest.ErrReader(errors.New("internal transport detail")))
+				}
+				usage, failure := ClaudeStreamHandler(c, &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(reader)}, info)
+				require.NotNil(t, usage)
+				require.Equal(t, tc.partial, usage.Partial)
+				require.NotNil(t, usage.BillingUsage)
+				assert.Equal(t, tc.estimated, usage.BillingUsage.Estimated)
+				if tc.frames[0] == start {
+					assert.Equal(t, 1000, usage.BillingUsage.ClaudeUsage.GetCacheCreation1hTokens())
+				}
+				if tc.reset {
+					assert.Equal(t, relaycommon.StreamEndReasonScannerErr, info.StreamStatus.EndReason)
+				}
+				if tc.interrupted {
+					require.NotNil(t, failure)
+					assert.Equal(t, http.StatusBadGateway, failure.StatusCode)
+					assert.True(t, types.IsSkipRetryError(failure))
+					assert.NotContains(t, failure.ToClaudeError().Message, "internal transport detail")
+					assert.NotContains(t, w.Body.String(), "[DONE]")
+				} else {
+					require.Nil(t, failure)
+					if format == types.RelayFormatOpenAI {
+						assert.Contains(t, w.Body.String(), "[DONE]")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestIncompleteClaudeStreamReason(t *testing.T) {
+	for _, tc := range []struct {
+		reason relaycommon.StreamEndReason
+		cancel bool
+		code   int
+	}{
+		{relaycommon.StreamEndReasonTimeout, false, http.StatusGatewayTimeout},
+		{relaycommon.StreamEndReasonClientGone, false, 499},
+		{relaycommon.StreamEndReasonScannerErr, true, 499},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx, cancel := context.WithCancel(context.Background())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(ctx)
+		if tc.cancel {
+			cancel()
+		}
+		status := relaycommon.NewStreamStatus()
+		status.SetEndReason(tc.reason, nil)
+		err := incompleteClaudeStreamError(c, status)
+		cancel()
+		assert.Equal(t, tc.code, err.StatusCode)
+		assert.True(t, types.IsSkipRetryError(err))
 	}
 }

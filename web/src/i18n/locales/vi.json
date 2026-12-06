@@ -3292,6 +3292,8 @@
     "parameter.": "tham số",
     "Parameters": "Tham số",
     "Parsed {{count}} service account file(s)": "Đã phân tích {{count}} tệp tài khoản dịch vụ",
+    "Partial usage (estimated)": "Mức sử dụng một phần (ước tính)",
+    "Partial usage (upstream counters)": "Mức sử dụng một phần (số liệu từ nhà cung cấp)",
     "Partial Submission": "Gửi một phần",
     "Pass Headers": "Chuyển tiếp tiêu đề",
     "Pass request body directly to upstream": "Truyền phần thân yêu cầu trực tiếp lên upstream",
