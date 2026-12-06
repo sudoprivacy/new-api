@@ -131,7 +131,11 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {
 	info.FinalRequestRelayFormat = types.RelayFormatClaude
 	if info.IsStream {
-		return ClaudeStreamHandler(c, resp, info)
+		usage, failure := ClaudeStreamHandler(c, resp, info)
+		if failure != nil && usage != nil {
+			return relaycommon.InterruptedTextUsage{Usage: usage}, failure
+		}
+		return usage, failure
 	} else {
 		return ClaudeHandler(c, resp, info)
 	}

@@ -188,7 +188,7 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		Usage:        &dto.Usage{},
 	}
 	var err *types.NewAPIError
-	var messageStarted, messageStopped, inputReported, outputFinal bool
+	var messageStarted, messageStopped, inputReported, outputReported, terminalUsageReported bool
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		var frame dto.ClaudeResponse
 		err = handleStreamFrame(c, info, claudeInfo, data, &frame)
@@ -202,7 +202,12 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		}
 		if messageStarted && frame.Type == "message_delta" && frame.Usage != nil {
 			inputReported = inputReported || gjson.Get(data, "usage.input_tokens").Type == gjson.Number
-			outputFinal = outputFinal || gjson.Get(data, "usage.output_tokens").Type == gjson.Number
+			if gjson.Get(data, "usage.output_tokens").Type == gjson.Number {
+				outputReported = true
+				if frame.Delta != nil && frame.Delta.StopReason != nil && *frame.Delta.StopReason != "" {
+					terminalUsageReported = true
+				}
+			}
 		}
 		if messageStarted && frame.Type == "message_stop" {
 			messageStopped = true
@@ -219,7 +224,9 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		return nil, emptyClaudeStreamError()
 	}
 
-	claudeInfo.Usage.Partial = !messageStopped || !inputReported || !outputFinal
+	// A provider can deliver its final counters and stop_reason before the transport
+	// loses message_stop. Preserve the complete receipt alongside the delivery error.
+	claudeInfo.Usage.Partial = !inputReported || !(terminalUsageReported || (messageStopped && outputReported))
 	if !messageStopped {
 		failure := incompleteClaudeStreamError(c, info.StreamStatus)
 		finalizeClaudeStreamUsage(c, info, claudeInfo)

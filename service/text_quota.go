@@ -402,8 +402,8 @@ func usageSemanticFromUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) 
 // PostInterruptedTextQuota settles the same reported or estimated counters as a
 // normal text call. The relay still propagates the delivery failure separately.
 func PostInterruptedTextQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, result any) {
-	if usage, ok := result.(*dto.Usage); ok && usage != nil && usage.Partial {
-		postTextConsumeQuota(ctx, relayInfo, usage, nil, false)
+	if interrupted, ok := result.(relaycommon.InterruptedTextUsage); ok && interrupted.Usage != nil {
+		postTextConsumeQuota(ctx, relayInfo, interrupted.Usage, nil, false)
 	}
 }
 

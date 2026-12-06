@@ -121,7 +121,8 @@ func TestClaudeStreamDeliveryAndReceipt(t *testing.T) {
 		reset, interrupted, partial, estimated bool
 	}{
 		{"reader reset", []string{start, text}, true, true, true, false},
-		{"EOF after last usage", []string{start, text, delta}, false, true, true, false},
+		{"EOF after final receipt", []string{start, text, delta}, false, true, false, false},
+		{"EOF after interim counters", []string{start, text, `data: {"type":"message_delta","usage":{"output_tokens":2}}`}, false, true, true, false},
 		{"full receipt", []string{start, text, delta, stop}, false, false, false, false},
 		{"missing final receipt", []string{start, text, stop}, false, false, true, false},
 		{"empty final receipt", []string{start, text, noOutput, stop}, false, false, true, false},
