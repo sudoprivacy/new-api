@@ -81,10 +81,15 @@ func TestNativeCapacityCooldownRealDemand(t *testing.T) {
 		_, allowed = take(fmt.Sprint(i), "other")
 		require.True(t, allowed)
 	}
-	now = now.Add(30 * time.Second)
+	// No traffic overnight. Redis advances both its clock and its TTLs.
+	server.FastForward(12 * time.Hour)
+	now = now.Add(12 * time.Hour)
 	server.SetTime(now)
 	half, ok := take("another", "k")
 	require.True(t, ok)
+	require.True(t, half.trial)
+	_, ok = take("m", "k")
+	require.False(t, ok)
 	half.Finish(nil, true, true)
 	a, ok := take("m", "k")
 	require.True(t, ok)
