@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
@@ -118,31 +117,25 @@ func TestCapacityRetrySelectsRemainingGroupMemberAndReturnsProviderLimit(t *test
 }
 
 func TestCheckpointMismatchTriesOtherAuthorizedChannelsOnce(t *testing.T) {
-	for _, test := range []struct {
-		name        string
-		memoryCache bool
-	}{
-		{name: "database"},
-		{name: "memory_cache", memoryCache: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
+	for _, transport := range []string{"http", "sse"} {
+		t.Run(transport, func(t *testing.T) {
 			db := setupChannelSelectAutoGroupsTest(t)
 			const modelName = "checkpoint-replay-model"
 			createChannelSelectAutoGroupsChannel(t, db, 411, "team", modelName)
 			createChannelSelectAutoGroupsChannel(t, db, 412, "team", modelName)
 			createChannelSelectAutoGroupsChannel(t, db, 413, "other", modelName)
-			common.MemoryCacheEnabled = test.memoryCache
-			if test.memoryCache {
-				model.InitChannelCache()
-			}
+			model.InitChannelCache()
 
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			p := &RetryParam{Ctx: c, TokenGroup: "team", ModelName: modelName, RequestPath: "/v1/messages"}
 			first, _, err := CacheGetRandomSatisfiedChannel(p)
 			require.NoError(t, err)
 			require.NotNil(t, first)
-			conflict := RelayErrorHandler(c, &http.Response{StatusCode: http.StatusConflict, Body: io.NopCloser(strings.NewReader(
-				`{"type":"error","error":{"type":"checkpoint_mismatch","message":"This conversation checkpoint is unavailable"}}`))}, false)
+			conflict := types.WithClaudeError(types.ClaudeError{Type: "checkpoint_mismatch", Message: "This conversation checkpoint is unavailable"}, http.StatusConflict)
+			if transport == "http" {
+				conflict = RelayErrorHandler(c, &http.Response{StatusCode: http.StatusConflict, Body: io.NopCloser(strings.NewReader(
+					`{"type":"error","error":{"type":"checkpoint_mismatch","message":"This conversation checkpoint is unavailable"}}`))}, false)
+			}
 			p.RecordChannelFailure(c, conflict, first.Id)
 			p.IncreaseRetry()
 
