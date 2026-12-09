@@ -1,4 +1,4 @@
-// sudoapi: Fail over explicit pre-inference capacity failures within authorized channels.
+// sudoapi: Avoid repeating failed attempts within authorized channels.
 
 package service
 
@@ -17,7 +17,8 @@ import (
 // audit and the evidence required by the reset coordinator.
 func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError, channelID int) {
 	admission := isNativeAdmissionFailure(err)
-	if !admission || !isProviderRateLimit(p.TerminalError) || types.IsSkipRetryError(err) {
+	keepTerminal := isProviderRateLimit(p.TerminalError) || isClaudeCheckpointMismatch(p.TerminalError)
+	if !admission || !keepTerminal || types.IsSkipRetryError(err) {
 		p.TerminalError = err
 	}
 	_, pinned := c.Get("specific_channel_id")
@@ -31,7 +32,10 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	if !preAdmission {
 		p.NonCapacityFailure = true
 	}
-	if !admission && !isProviderRateLimit(err) {
+	// A different channel may still have the checkpoint. Avoid repeating a
+	// failed rebuild on the same channel within this request.
+	checkpointConflict := !c.Writer.Written() && isClaudeCheckpointMismatch(err)
+	if !admission && !isProviderRateLimit(err) && !checkpointConflict {
 		return
 	}
 	// Within this request, do not resend to a channel that just refused it.
@@ -52,6 +56,10 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 
 func isProviderRateLimit(err *types.NewAPIError) bool {
 	return err != nil && err.StatusCode == http.StatusTooManyRequests && err.ToClaudeError().Type == "upstream_rate_limit"
+}
+
+func isClaudeCheckpointMismatch(err *types.NewAPIError) bool {
+	return err != nil && err.StatusCode == http.StatusConflict && err.ToClaudeError().Type == "checkpoint_mismatch"
 }
 
 func isNativeAdmissionFailure(err *types.NewAPIError) bool {

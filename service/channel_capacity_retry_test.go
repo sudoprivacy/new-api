@@ -1,4 +1,4 @@
-// sudoapi: Fail over explicit pre-inference capacity failures within authorized channels.
+// sudoapi: Avoid repeating failed attempts within authorized channels.
 
 package service
 
@@ -114,4 +114,50 @@ func TestCapacityRetrySelectsRemainingGroupMemberAndReturnsProviderLimit(t *test
 	assert.Nil(t, next)
 	assert.Same(t, rate, p.TerminalError)
 	assert.True(t, p.NonCapacityFailure)
+}
+
+func TestCheckpointMismatchTriesOtherAuthorizedChannelsOnce(t *testing.T) {
+	for _, transport := range []string{"http", "sse"} {
+		t.Run(transport, func(t *testing.T) {
+			db := setupChannelSelectAutoGroupsTest(t)
+			const modelName = "checkpoint-replay-model"
+			createChannelSelectAutoGroupsChannel(t, db, 411, "team", modelName)
+			createChannelSelectAutoGroupsChannel(t, db, 412, "team", modelName)
+			createChannelSelectAutoGroupsChannel(t, db, 413, "other", modelName)
+			model.InitChannelCache()
+
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			p := &RetryParam{Ctx: c, TokenGroup: "team", ModelName: modelName, RequestPath: "/v1/messages"}
+			first, _, err := CacheGetRandomSatisfiedChannel(p)
+			require.NoError(t, err)
+			require.NotNil(t, first)
+			conflict := types.WithClaudeError(types.ClaudeError{Type: "checkpoint_mismatch", Message: "This conversation checkpoint is unavailable"}, http.StatusConflict)
+			if transport == "http" {
+				conflict = RelayErrorHandler(c, &http.Response{StatusCode: http.StatusConflict, Body: io.NopCloser(strings.NewReader(
+					`{"type":"error","error":{"type":"checkpoint_mismatch","message":"This conversation checkpoint is unavailable"}}`))}, false)
+			}
+			p.RecordChannelFailure(c, conflict, first.Id)
+			p.IncreaseRetry()
+
+			second, _, err := CacheGetRandomSatisfiedChannel(p)
+			require.NoError(t, err)
+			require.NotNil(t, second)
+			require.ElementsMatch(t, []int{411, 412}, []int{first.Id, second.Id})
+			empty := types.WithClaudeError(types.ClaudeError{Type: "no_available_accounts", Message: "No available accounts"}, http.StatusServiceUnavailable)
+			p.RecordChannelFailure(c, empty, second.Id)
+			p.IncreaseRetry()
+
+			next, _, err := CacheGetRandomSatisfiedChannel(p)
+			require.NoError(t, err)
+			assert.Nil(t, next)
+			assert.Same(t, conflict, p.TerminalError)
+			assert.True(t, p.NonCapacityFailure)
+
+			// A later request can use the same channel with a different history.
+			fresh := &RetryParam{Ctx: c, TokenGroup: "team", ModelName: modelName, RequestPath: "/v1/messages"}
+			again, _, err := CacheGetRandomSatisfiedChannel(fresh)
+			require.NoError(t, err)
+			assert.NotNil(t, again)
+		})
+	}
 }
