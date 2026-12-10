@@ -505,6 +505,9 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	// has to carry the correlation id that lets a channel's own billing be lined
 	// up with ours. See service.StampCorrelationId.
 	service.StampCorrelationId(c, req)
+	if err := service.StampClaudeConversationSubject(req, info.GetChannelID(), info.UserId); err != nil {
+		return nil, err
+	}
 	client, err := service.GetHttpClientWithProxySettings(info.ChannelSetting.Proxy, info.ChannelSetting)
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)

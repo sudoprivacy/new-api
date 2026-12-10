@@ -1,0 +1,107 @@
+package service
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const claudeConversationSubjectHeader = "X-Sudorouter-Conversation-Subject"
+
+type claudeConversationFederation struct {
+	key      []byte
+	channels map[int]bool
+}
+
+var claudeConversationSubjects *claudeConversationFederation
+
+// InitClaudeConversationFederation is called once during startup. The keys
+// stay at the router and at the enrolled sudoapi gateways.
+func InitClaudeConversationFederation() error {
+	file := os.Getenv("SUDOAPI_CONVERSATION_ROUTER_KEY_FILE")
+	selected := os.Getenv("SUDOAPI_CONVERSATION_ROUTER_CHANNELS")
+	if file == "" && selected == "" {
+		return nil
+	}
+	if !filepath.IsAbs(file) || selected == "" {
+		return errors.New("conversation federation requires an absolute key file and a channel allowlist")
+	}
+	info, err := os.Lstat(file)
+	if err != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
+		return errors.New("conversation federation key must be an owner-private regular file")
+	}
+	open, err := os.Open(file)
+	if err != nil {
+		return errors.New("conversation federation key is unavailable")
+	}
+	defer open.Close()
+	opened, err := open.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return errors.New("conversation federation key changed during startup")
+	}
+	raw, err := io.ReadAll(io.LimitReader(open, 67))
+	if err != nil || len(raw) > 66 {
+		return errors.New("conversation federation key is unavailable")
+	}
+	key, err := hex.DecodeString(strings.TrimSpace(string(raw)))
+	if err != nil || len(key) != sha256.Size {
+		return errors.New("conversation federation key must contain 32 hex-encoded bytes")
+	}
+	channels := make(map[int]bool)
+	for _, entry := range strings.Split(selected, ",") {
+		id, err := strconv.Atoi(strings.TrimSpace(entry))
+		if err != nil || id <= 0 {
+			return errors.New("conversation federation requires positive channel IDs")
+		}
+		channels[id] = true
+	}
+	claudeConversationSubjects = &claudeConversationFederation{key: key, channels: channels}
+	return nil
+}
+
+func (s *claudeConversationFederation) signature(value string) string {
+	mac := hmac.New(sha256.New, s.key)
+	_, _ = mac.Write([]byte(value))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func StampClaudeConversationSubject(req *http.Request, channelID, userID int) error {
+	return claudeConversationSubjects.stamp(req, channelID, userID, time.Now())
+}
+
+func (s *claudeConversationFederation) stamp(req *http.Request, channelID, userID int, now time.Time) error {
+	// Request passthrough and overrides cannot supply the router's reserved assertion.
+	req.Header.Del(claudeConversationSubjectHeader)
+	if s == nil || !s.channels[channelID] || req.Method != http.MethodPost || !strings.HasSuffix(req.URL.Path, "/v1/messages") {
+		return nil
+	}
+	if req.URL.Scheme != "https" || userID <= 0 {
+		return errors.New("conversation federation requires HTTPS and an authenticated caller")
+	}
+	credential := ""
+	if scheme, value, ok := strings.Cut(req.Header.Get("Authorization"), " "); ok && strings.EqualFold(scheme, "Bearer") {
+		credential = strings.TrimSpace(value)
+	}
+	if credential == "" {
+		credential = req.Header.Get("X-Api-Key")
+	}
+	if credential == "" {
+		return errors.New("conversation federation requires an upstream API key")
+	}
+	// A different account or upstream key can serve the next turn. The scoped
+	// subject is independent of channel; each signed assertion binds its hop.
+	subject := s.signature("owner\x00" + strconv.Itoa(userID))
+	assertion := "v1." + subject + "." + strconv.FormatInt(now.Add(time.Minute).Unix(), 10)
+	hop := sha256.Sum256([]byte(credential))
+	req.Header.Set(claudeConversationSubjectHeader, assertion+"."+s.signature(assertion+"."+hex.EncodeToString(hop[:])))
+	return nil
+}
