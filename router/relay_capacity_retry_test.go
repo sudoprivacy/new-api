@@ -43,9 +43,10 @@ func TestClaudeCapacityFailoverPreservesScopeAndAffinity(t *testing.T) {
 			wantPrimary         int32
 			wantFallback        int32
 		}{
-			{name: "interrupted_after_final_receipt", pinned: 42, stream: true, interruptedStream: true, finalReceipt: true, wantStatus: 200, wantPrimary: 1},
-			{name: "interrupted_after_output", pinned: 42, stream: true, interruptedStream: true, wantStatus: 200, wantPrimary: 1},
-			{name: "rate_limited_after_output", pinned: 42, stream: true, terminalStreamError: true, wantStatus: 200, wantPrimary: 1},
+			{name: "interrupted_after_final_receipt", stream: true, interruptedStream: true, finalReceipt: true, wantStatus: 200, wantPrimary: 1},
+			{name: "interrupted_after_output", stream: true, interruptedStream: true, wantStatus: 200, wantPrimary: 1},
+			{name: "rate_limited_after_output", stream: true, terminalStreamError: true, wantStatus: 200, wantPrimary: 1},
+			{name: "completed_stream_records_affinity", stream: true, wantStatus: 200, wantPrimary: 1},
 			{name: "lower_priority_affinity", pinned: 74, wantStatus: 200, wantPrimary: 1, wantFallback: 1},
 			{name: "lower_priority_stream", pinned: 74, stream: true, wantStatus: 200, wantPrimary: 1, wantFallback: 1},
 			{name: "primary_to_healthy_fallback", pinned: 42, primaryFails: true, fallbackSucceeds: true, wantStatus: 200, wantPrimary: 1, wantFallback: 1},
@@ -176,6 +177,7 @@ func TestClaudeCapacityFailoverPreservesScopeAndAffinity(t *testing.T) {
 				var consumes []model.Log
 				require.NoError(t, model.DB.Where("type = ?", model.LogTypeConsume).Find(&consumes).Error)
 				if test.interruptedStream {
+					assert.False(t, found, "a partial stream must not establish channel affinity")
 					result := response.Body.String()
 					assert.Equal(t, 1, strings.Count(result, "RECOVERED"))
 					assert.Equal(t, 1, strings.Count(result, "upstream_stream_interrupted"))
@@ -202,6 +204,7 @@ func TestClaudeCapacityFailoverPreservesScopeAndAffinity(t *testing.T) {
 					assert.EqualValues(t, entry.Quota, token.RemainQuota-charged.RemainQuota)
 					assert.EqualValues(t, entry.Quota, charged.UsedQuota)
 				} else if test.terminalStreamError {
+					assert.False(t, found, "a terminal SSE error must not establish channel affinity")
 					body := response.Body.String()
 					assert.Equal(t, 1, strings.Count(body, "RECOVERED"))
 					assert.Contains(t, body, `"code":429`)
