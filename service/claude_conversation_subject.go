@@ -16,6 +16,7 @@ import (
 )
 
 const claudeConversationSubjectHeader = "X-Sudorouter-Conversation-Subject"
+const claudeConversationAccountingHeader = "X-Sudoapi-Accounting-Source"
 
 type claudeConversationFederation struct {
 	key      []byte
@@ -104,4 +105,17 @@ func (s *claudeConversationFederation) stamp(req *http.Request, channelID, userI
 	hop := sha256.Sum256([]byte(credential))
 	req.Header.Set(claudeConversationSubjectHeader, assertion+"."+s.signature(assertion+"."+hex.EncodeToString(hop[:])))
 	return nil
+}
+
+// TakeClaudeCommittedReply consumes a private disposition on an authenticated
+// outgoing conversation hop, before the relay forwards any response headers.
+func TakeClaudeCommittedReply(resp *http.Response) bool {
+	if resp == nil {
+		return false
+	}
+	values := resp.Header.Values(claudeConversationAccountingHeader)
+	resp.Header.Del(claudeConversationAccountingHeader)
+	return len(values) == 1 && values[0] == "committed_reply" &&
+		resp.StatusCode == http.StatusOK && resp.Request != nil && resp.Request.URL != nil &&
+		resp.Request.URL.Scheme == "https" && resp.Request.Header.Get(claudeConversationSubjectHeader) != ""
 }

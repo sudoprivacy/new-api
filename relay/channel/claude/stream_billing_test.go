@@ -231,3 +231,58 @@ func TestIncidentBeforeFirstMessageReason(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeCommittedReplyUsesOnlyTrustedHopMetadata(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	const marker = "X-Sudoapi-Accounting-Source"
+	const start = `data: {"type":"message_start","message":{"id":"replayed","model":"claude-example","usage":{"input_tokens":0,"output_tokens":0}}}`
+	const text = `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"original saved reply"}}`
+	const stop = `data: {"type":"message_stop"}`
+	for _, tc := range []struct {
+		name     string
+		hop      string
+		stamped  bool
+		complete bool
+		replay   bool
+	}{
+		{"signed relay", "https://site.test/v1/messages", true, true, true},
+		{"signed relay interrupted before terminal usage", "https://site.test/v1/messages", true, false, true},
+		{"other upstream", "https://site.test/v1/messages", false, true, false},
+		{"non-TLS hop", "http://site.test/v1/messages", true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(out)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			c.Request.Header.Set(marker, "committed_reply")
+			upstream := httptest.NewRequest(http.MethodPost, tc.hop, nil)
+			if tc.stamped {
+				upstream.Header.Set("X-Sudorouter-Conversation-Subject", "fixture from the outgoing relay")
+			}
+			info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-example"}}
+			info.SetEstimatePromptTokens(42)
+			events := []string{start, text}
+			if tc.complete {
+				events = append(events, `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":0}}`, stop)
+			}
+			response := &http.Response{
+				StatusCode: http.StatusOK, Header: http.Header{marker: {"committed_reply"}}, Request: upstream,
+				Body: io.NopCloser(strings.NewReader(strings.Join(events, "\n\n") + "\n\n")),
+			}
+			usage, failure := ClaudeStreamHandler(c, response, info)
+			require.NotNil(t, usage)
+			require.Equal(t, tc.complete, failure == nil)
+			require.Equal(t, tc.replay, usage.CommittedReply)
+			require.Contains(t, out.Body.String(), "original saved reply")
+			require.Empty(t, out.Result().Header.Get(marker))
+			if tc.replay {
+				require.Zero(t, usage.TotalTokens)
+				require.False(t, usage.Partial)
+			} else {
+				require.Greater(t, usage.TotalTokens, 0)
+			}
+		})
+	}
+}

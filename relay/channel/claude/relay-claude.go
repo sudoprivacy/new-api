@@ -185,7 +185,7 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		Created:      common.GetTimestamp(),
 		Model:        info.UpstreamModelName,
 		ResponseText: strings.Builder{},
-		Usage:        &dto.Usage{},
+		Usage:        &dto.Usage{CommittedReply: service.TakeClaudeCommittedReply(resp)},
 	}
 	var err *types.NewAPIError
 	var messageStarted, messageStopped, inputReported, outputReported, terminalUsageReported bool
@@ -252,7 +252,9 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	if claudeInfo.Usage == nil {
 		claudeInfo.Usage = &dto.Usage{}
 	}
-	if claudeResponse.Usage != nil {
+	if service.TakeClaudeCommittedReply(httpResp) {
+		*claudeInfo.Usage = dto.Usage{CommittedReply: true, UsageSemantic: dto.BillingUsageSemanticAnthropic}
+	} else if claudeResponse.Usage != nil {
 		claudeInfo.Usage.PromptTokens = claudeResponse.Usage.InputTokens
 		claudeInfo.Usage.CompletionTokens = claudeResponse.Usage.OutputTokens
 		claudeInfo.Usage.TotalTokens = claudeResponse.Usage.InputTokens + claudeResponse.Usage.OutputTokens
