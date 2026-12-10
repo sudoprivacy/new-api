@@ -159,6 +159,7 @@ func TestClaudeStreamDeliveryAndReceipt(t *testing.T) {
 					assert.NotContains(t, w.Body.String(), "[DONE]")
 				} else {
 					require.Nil(t, failure)
+					assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason)
 					if format == types.RelayFormatOpenAI {
 						assert.Contains(t, w.Body.String(), "[DONE]")
 					}
