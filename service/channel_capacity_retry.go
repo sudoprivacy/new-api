@@ -30,18 +30,22 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	}
 
 	// A committed response and a provider limit cannot authorize a reset.
-	preAdmission := admission && !c.Writer.Written()
+	uncommitted := !c.Writer.Written()
+	preAdmission := admission && uncommitted
 	if !preAdmission {
 		p.NonCapacityFailure = true
 	}
 	// A different channel may still have the checkpoint. Avoid repeating a
 	// failed rebuild on the same channel within this request.
-	checkpointConflict := !c.Writer.Written() && isClaudeCheckpointMismatch(err)
-	storeOutage := !c.Writer.Written() && isClaudeConversationStoreUnavailable(err) &&
-		strings.HasSuffix(p.RequestPath, "/v1/messages") && claudeConversationSubjects != nil && claudeConversationSubjects.channels[channelID]
-	if storeOutage && len(p.conversationChannels) == 0 {
+	checkpointConflict := uncommitted && isClaudeCheckpointMismatch(err)
+	enrolled := uncommitted && c.Request != nil &&
+		claudeConversationSubjects.applies(c.Request.Method, p.RequestPath, channelID)
+	// Every retry of a signed turn must keep its checkpoint identity, even
+	// after an unrelated upstream failure such as exhausted provider credits.
+	if enrolled && len(p.conversationChannels) == 0 {
 		p.conversationChannels = slices.Collect(maps.Keys(claudeConversationSubjects.channels))
 	}
+	storeOutage := enrolled && isClaudeConversationStoreUnavailable(err)
 	if !admission && !isProviderRateLimit(err) && !checkpointConflict && !storeOutage {
 		return
 	}

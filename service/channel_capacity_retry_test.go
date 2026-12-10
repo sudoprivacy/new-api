@@ -164,57 +164,78 @@ func TestCheckpointMismatchTriesOtherAuthorizedChannelsOnce(t *testing.T) {
 	}
 }
 
-func TestConversationStoreOutageRetriesOnlyEnrolledGroupMembers(t *testing.T) {
+func TestConversationRetryStaysOnEnrolledGroupMembers(t *testing.T) {
+	failures := []struct {
+		name, kind, message string
+		status              int
+		excluded            bool
+	}{
+		{"store outage", "conversation_store_unavailable", "The SDK conversation store is temporarily unavailable", 503, true},
+		{"capacity", "no_available_accounts", "No available accounts", 503, true},
+		{"rate limit", "upstream_rate_limit", "Rate limited", 429, true},
+		{"checkpoint mismatch", "checkpoint_mismatch", "Conversation history rejected", 409, true},
+		{"overload", "upstream_overloaded", "Overloaded", 503, false},
+	}
 	for _, memory := range []bool{false, true} {
-		t.Run(fmt.Sprintf("memory=%t", memory), func(t *testing.T) {
-			db := setupChannelSelectAutoGroupsTest(t)
-			common.MemoryCacheEnabled = memory
-			prev := claudeConversationSubjects
-			claudeConversationSubjects = &claudeConversationFederation{channels: map[int]bool{421: true, 422: true, 424: true}}
-			t.Cleanup(func() { claudeConversationSubjects = prev })
-			const modelName = "shared-checkpoint-model"
-			createChannelSelectAutoGroupsChannel(t, db, 421, "team", modelName)
-			createChannelSelectAutoGroupsChannel(t, db, 422, "team", modelName)
-			createChannelSelectAutoGroupsChannel(t, db, 423, "team", modelName)
-			createChannelSelectAutoGroupsChannel(t, db, 424, "other", modelName)
-			for id, priority := range map[int]int{421: 3, 422: 1, 423: 2, 424: 4} {
-				require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", id).Update("priority", priority).Error)
-				require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", id).Update("priority", priority).Error)
-			}
-			model.InitChannelCache()
+		for _, failure := range failures {
+			t.Run(fmt.Sprintf("%s/memory=%t", failure.name, memory), func(t *testing.T) {
+				db := setupChannelSelectAutoGroupsTest(t)
+				common.MemoryCacheEnabled = memory
+				prev := claudeConversationSubjects
+				claudeConversationSubjects = &claudeConversationFederation{channels: map[int]bool{421: true, 422: true, 424: true}}
+				t.Cleanup(func() { claudeConversationSubjects = prev })
+				const modelName = "shared-checkpoint-model"
+				createChannelSelectAutoGroupsChannel(t, db, 421, "team", modelName)
+				createChannelSelectAutoGroupsChannel(t, db, 422, "team", modelName)
+				createChannelSelectAutoGroupsChannel(t, db, 423, "team", modelName)
+				createChannelSelectAutoGroupsChannel(t, db, 424, "other", modelName)
+				for id, priority := range map[int]int{421: 3, 422: 1, 423: 2, 424: 4} {
+					require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", id).Update("priority", priority).Error)
+					require.NoError(t, db.Model(&model.Ability{}).Where("channel_id = ?", id).Update("priority", priority).Error)
+				}
+				model.InitChannelCache()
 
-			c, _ := gin.CreateTestContext(httptest.NewRecorder())
-			p := &RetryParam{Ctx: c, TokenGroup: "team", ModelName: modelName, RequestPath: "/v1/messages"}
-			failed, _, err := CacheGetRandomSatisfiedChannel(p)
-			require.NoError(t, err)
-			require.NotNil(t, failed)
-			require.Equal(t, 421, failed.Id)
-			outage := RelayErrorHandler(c, &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader(
-				`{"type":"error","error":{"type":"conversation_store_unavailable","message":"The SDK conversation store is temporarily unavailable"}}`))}, false)
-			p.RecordChannelFailure(c, outage, failed.Id)
-			p.IncreaseRetry()
-			second, _, err := CacheGetRandomSatisfiedChannel(p)
-			require.NoError(t, err)
-			require.NotNil(t, second)
-			require.Equal(t, 422, second.Id)
-			assert.Equal(t, []int{421}, p.ExhaustedChannels)
-			assert.True(t, p.NonCapacityFailure)
-			assert.Empty(t, p.coordinatedBindings)
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+				p := &RetryParam{Ctx: c, TokenGroup: "team", ModelName: modelName, RequestPath: "/v1/messages"}
+				failed, _, err := CacheGetRandomSatisfiedChannel(p)
+				require.NoError(t, err)
+				require.NotNil(t, failed)
+				require.Equal(t, 421, failed.Id)
+				upstream := RelayErrorHandler(c, &http.Response{StatusCode: failure.status, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(
+					`{"type":"error","error":{"type":%q,"message":%q}}`, failure.kind, failure.message)))}, false)
+				p.RecordChannelFailure(c, upstream, failed.Id)
+				p.IncreaseRetry()
+				second, _, err := CacheGetRandomSatisfiedChannel(p)
+				require.NoError(t, err)
+				require.NotNil(t, second)
+				require.Equal(t, 422, second.Id)
+				if failure.excluded {
+					assert.Equal(t, []int{421}, p.ExhaustedChannels)
+				} else {
+					assert.Empty(t, p.ExhaustedChannels)
+				}
+				assert.Equal(t, failure.name != "capacity", p.NonCapacityFailure)
 
-			full := types.WithClaudeError(types.ClaudeError{Type: "no_available_accounts", Message: "No available accounts"}, http.StatusServiceUnavailable)
-			p.RecordChannelFailure(c, full, second.Id)
-			p.IncreaseRetry()
-			next, _, err := CacheGetRandomSatisfiedChannel(p)
-			require.NoError(t, err)
-			assert.Nil(t, next)
-			assert.Same(t, outage, p.TerminalError)
+				if failure.excluded {
+					full := types.WithClaudeError(types.ClaudeError{Type: "no_available_accounts", Message: "No available accounts"}, http.StatusServiceUnavailable)
+					p.RecordChannelFailure(c, full, second.Id)
+					p.IncreaseRetry()
+					next, _, err := CacheGetRandomSatisfiedChannel(p)
+					require.NoError(t, err)
+					assert.Nil(t, next)
+					if failure.name != "capacity" {
+						assert.Same(t, upstream, p.TerminalError)
+					}
+				}
 
-			fresh := &RetryParam{Ctx: c, TokenGroup: "team", ModelName: modelName, RequestPath: "/v1/messages"}
-			available, _, err := CacheGetRandomSatisfiedChannel(fresh)
-			require.NoError(t, err)
-			require.NotNil(t, available)
-			assert.Equal(t, 421, available.Id, "a later request can try the recovered channel")
-		})
+				fresh := &RetryParam{Ctx: c, TokenGroup: "team", ModelName: modelName, RequestPath: "/v1/messages"}
+				available, _, err := CacheGetRandomSatisfiedChannel(fresh)
+				require.NoError(t, err)
+				require.NotNil(t, available)
+				assert.Equal(t, 421, available.Id, "a later request can try the recovered channel")
+			})
+		}
 	}
 }
 
@@ -224,17 +245,22 @@ func TestConversationStoreOutageHonorsRetryBoundaries(t *testing.T) {
 	t.Cleanup(func() { claudeConversationSubjects = prev })
 	outage := types.WithClaudeError(types.ClaudeError{Type: "conversation_store_unavailable"}, http.StatusServiceUnavailable)
 	for _, tc := range []struct {
-		name, path      string
-		id              int
-		started, pinned bool
+		name, path, method string
+		id                 int
+		started, pinned    bool
 	}{
 		{name: "output already sent", path: "/v1/messages", id: 421, started: true},
 		{name: "hard pinned", path: "/v1/messages", id: 421, pinned: true},
 		{name: "channel not enrolled", path: "/v1/messages", id: 420},
 		{name: "different endpoint", path: "/v1/chat/completions", id: 421},
+		{name: "different method", path: "/v1/messages", method: http.MethodGet, id: 421},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(tc.method, tc.path, nil)
+			if tc.method == "" {
+				c.Request.Method = http.MethodPost
+			}
 			if tc.started {
 				c.Writer.WriteHeaderNow()
 			}

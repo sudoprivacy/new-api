@@ -79,10 +79,14 @@ func StampClaudeConversationSubject(req *http.Request, channelID, userID int) er
 	return claudeConversationSubjects.stamp(req, channelID, userID, time.Now())
 }
 
+func (s *claudeConversationFederation) applies(method, path string, channelID int) bool {
+	return s != nil && s.channels[channelID] && method == http.MethodPost && strings.HasSuffix(path, "/v1/messages")
+}
+
 func (s *claudeConversationFederation) stamp(req *http.Request, channelID, userID int, now time.Time) error {
 	// Request passthrough and overrides cannot supply the router's reserved assertion.
 	req.Header.Del(claudeConversationSubjectHeader)
-	if s == nil || !s.channels[channelID] || req.Method != http.MethodPost || !strings.HasSuffix(req.URL.Path, "/v1/messages") {
+	if !s.applies(req.Method, req.URL.Path, channelID) {
 		return nil
 	}
 	if req.URL.Scheme != "https" || userID <= 0 {

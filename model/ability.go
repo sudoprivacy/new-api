@@ -60,46 +60,26 @@ func GetAllEnableAbilities() []Ability {
 	return abilities
 }
 
-func getPriority(group string, model string, retry int) (int, error) {
-
-	var priorities []int
-	err := (ChannelCandidates{}).eligibleQuery(group, model).
-		Select("DISTINCT(priority)").
-		Order("priority DESC").              // 按优先级降序排序
-		Pluck("priority", &priorities).Error // Pluck用于将查询的结果直接扫描到一个切片中
-
-	if err != nil {
-		// 处理错误
-		return 0, err
-	}
-
-	if len(priorities) == 0 {
-		// 如果没有查询到优先级，则返回错误
-		return 0, errors.New("数据库一致性被破坏")
-	}
-
-	// 确定要使用的优先级
-	var priorityToUse int
-	if retry >= len(priorities) {
-		// 如果重试次数大于优先级数，则使用最小的优先级
-		priorityToUse = priorities[len(priorities)-1]
-	} else {
-		priorityToUse = priorities[retry]
-	}
-	return priorityToUse, nil
-}
-
 func getChannelQuery(group string, model string, retry int, scope ChannelCandidates) (*gorm.DB, error) {
 	query := scope.eligibleQuery(group, model)
-	// sudoapi: Retry filters remove candidates, not priority levels.
-	if retry == 0 || scope.narrowed() {
+	// sudoapi: Retry exclusions remove candidates, not priority levels.
+	if retry == 0 || len(scope.Excluded) != 0 {
 		maxPriority := scope.eligibleQuery(group, model).Select("MAX(priority)")
 		return query.Where("priority = (?)", maxPriority), nil
 	}
-	priority, err := getPriority(group, model, retry)
-	if err != nil {
+
+	var priorities []int
+	if err := scope.eligibleQuery(group, model).
+		Distinct("priority").Order("priority DESC").Pluck("priority", &priorities).Error; err != nil {
 		return nil, err
 	}
+	if len(priorities) == 0 {
+		if len(scope.Only) != 0 {
+			return query, nil
+		}
+		return nil, errors.New("数据库一致性被破坏")
+	}
+	priority := priorities[min(retry, len(priorities)-1)]
 	return query.Where("priority = ?", priority), nil
 }
 

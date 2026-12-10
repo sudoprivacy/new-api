@@ -117,7 +117,7 @@ func GetRandomSatisfiedChannel(group string, model string, retry int, requestPat
 
 func GetRandomSatisfiedChannelWithin(group string, model string, retry int, requestPath string, scope ChannelCandidates) (*Channel, error) {
 	// sudoapi: Retry filters remove candidates, not priority levels.
-	if scope.narrowed() {
+	if len(scope.Excluded) != 0 {
 		retry = 0
 	}
 	// if memory cache is disabled, get channel directly from database
