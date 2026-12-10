@@ -63,9 +63,8 @@ func GetAllEnableAbilities() []Ability {
 func getPriority(group string, model string, retry int) (int, error) {
 
 	var priorities []int
-	err := DB.Model(&Ability{}).
+	err := (ChannelCandidates{}).eligibleQuery(group, model).
 		Select("DISTINCT(priority)").
-		Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, model, true).
 		Order("priority DESC").              // 按优先级降序排序
 		Pluck("priority", &priorities).Error // Pluck用于将查询的结果直接扫描到一个切片中
 
@@ -90,30 +89,29 @@ func getPriority(group string, model string, retry int) (int, error) {
 	return priorityToUse, nil
 }
 
-func getChannelQuery(group string, model string, retry int, exhausted ...int) (*gorm.DB, error) {
-	// sudoapi: Capacity failures remove candidates, not priority levels.
-	if len(exhausted) > 0 {
-		return capacityRetryChannelQuery(group, model, exhausted), nil
+func getChannelQuery(group string, model string, retry int, scope ChannelCandidates) (*gorm.DB, error) {
+	query := scope.eligibleQuery(group, model)
+	// sudoapi: Retry filters remove candidates, not priority levels.
+	if retry == 0 || scope.narrowed() {
+		maxPriority := scope.eligibleQuery(group, model).Select("MAX(priority)")
+		return query.Where("priority = (?)", maxPriority), nil
 	}
-	maxPrioritySubQuery := DB.Model(&Ability{}).Select("MAX(priority)").Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, model, true)
-	channelQuery := DB.Where(commonGroupCol+" = ? and model = ? and enabled = ? and priority = (?)", group, model, true, maxPrioritySubQuery)
-	if retry != 0 {
-		priority, err := getPriority(group, model, retry)
-		if err != nil {
-			return nil, err
-		} else {
-			channelQuery = DB.Where(commonGroupCol+" = ? and model = ? and enabled = ? and priority = ?", group, model, true, priority)
-		}
+	priority, err := getPriority(group, model, retry)
+	if err != nil {
+		return nil, err
 	}
-
-	return channelQuery, nil
+	return query.Where("priority = ?", priority), nil
 }
 
 func GetChannel(group string, model string, retry int, requestPath string, exhausted ...int) (*Channel, error) {
+	return getChannelWithin(group, model, retry, requestPath, ChannelCandidates{Excluded: exhausted})
+}
+
+func getChannelWithin(group string, model string, retry int, requestPath string, scope ChannelCandidates) (*Channel, error) {
 	var abilities []Ability
 
 	var err error = nil
-	channelQuery, err := getChannelQuery(group, model, retry, exhausted...)
+	channelQuery, err := getChannelQuery(group, model, retry, scope)
 	if err != nil {
 		return nil, err
 	}
