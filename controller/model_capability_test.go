@@ -102,8 +102,10 @@ func decodeToMap(t *testing.T, v any) map[string]any {
 // encodes as a plausible-looking response.
 func TestAlternateModelShapesCarryCapabilities(t *testing.T) {
 	t.Run("anthropic shape carries what the registry knows", func(t *testing.T) {
+		entry := enrichedModel(t, "claude-opus-5")
+		entry.AnthropicThinkingMode = "adaptive"
 		decoded := decodeToMap(t, dto.NewAnthropicModel(
-			enrichedModel(t, "claude-opus-5"), "2021-07-20T00:00:00Z"))
+			entry, "2021-07-20T00:00:00Z"))
 
 		assert.Equal(t, "claude-opus-5", decoded["id"])
 		assert.Equal(t, "model", decoded["type"])
@@ -113,6 +115,7 @@ func TestAlternateModelShapesCarryCapabilities(t *testing.T) {
 		assert.Equal(t, true, decoded["vision_supported"])
 		assert.EqualValues(t, 5*1024*1024, decoded["image_max_bytes"])
 		assert.EqualValues(t, 8000, decoded["image_max_dimension"])
+		assert.Equal(t, "adaptive", decoded["anthropic_thinking_mode"])
 	})
 
 	// The extension is only safe if it is invisible when there is nothing to

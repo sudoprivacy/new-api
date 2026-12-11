@@ -8,6 +8,7 @@ import (
 
 const (
 	usageBillingPathLocal              = "local"
+	usageBillingPathCommittedReply     = "committed_reply"
 	usageBillingPathUpstream           = "upstream"
 	usageBillingPathOpenAI             = "billing-usage-openai"
 	usageBillingPathOpenAIEstimated    = "billing-usage-openai-estimated"
@@ -25,6 +26,9 @@ func effectiveBillingUsage(usage *dto.Usage) *dto.Usage {
 }
 
 func usageBillingPathForLog(isLocalCountTokens bool, usage *dto.Usage) string {
+	if usage != nil && usage.CommittedReply {
+		return usageBillingPathCommittedReply
+	}
 	effectiveUsage, ok := usageFromBillingUsage(usage)
 	if !ok {
 		if isLocalCountTokens {

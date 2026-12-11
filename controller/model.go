@@ -260,7 +260,9 @@ func ListModels(c *gin.Context, modelType int) {
 	}
 	userOpenAiModels := make([]dto.OpenAIModels, 0, len(userModelNames))
 	for _, modelName := range userModelNames {
-		userOpenAiModels = append(userOpenAiModels, buildOpenAIModel(modelName, ownerByModel))
+		entry := buildOpenAIModel(modelName, ownerByModel)
+		entry.AnthropicThinkingMode = service.RoutedClaudeThinkingMode(modelName, ownerGroups)
+		userOpenAiModels = append(userOpenAiModels, entry)
 	}
 
 	switch modelType {
@@ -333,6 +335,9 @@ func RetrieveModel(c *gin.Context, modelType int) {
 		// disagreed about the same model's capabilities.
 		aiModel.SupportedEndpointTypes = model.GetModelSupportEndpointTypes(modelId)
 		enrichModelMetadata(&aiModel)
+		if groups, err := getModelListGroups(c); err == nil {
+			aiModel.AnthropicThinkingMode = service.RoutedClaudeThinkingMode(modelId, groups.ownerGroups)
+		}
 		switch modelType {
 		case constant.ChannelTypeAnthropic:
 			c.JSON(200, dto.NewAnthropicModel(

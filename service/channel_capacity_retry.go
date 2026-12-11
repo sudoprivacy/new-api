@@ -3,6 +3,7 @@
 package service
 
 import (
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -17,7 +18,8 @@ import (
 // audit and the evidence required by the reset coordinator.
 func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError, channelID int) {
 	admission := isNativeAdmissionFailure(err)
-	keepTerminal := isProviderRateLimit(p.TerminalError) || isClaudeCheckpointMismatch(p.TerminalError)
+	keepTerminal := isProviderRateLimit(p.TerminalError) || isClaudeCheckpointMismatch(p.TerminalError) ||
+		(len(p.conversationChannels) != 0 && isClaudeConversationStoreUnavailable(p.TerminalError))
 	if !admission || !keepTerminal || types.IsSkipRetryError(err) {
 		p.TerminalError = err
 	}
@@ -28,14 +30,23 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	}
 
 	// A committed response and a provider limit cannot authorize a reset.
-	preAdmission := admission && !c.Writer.Written()
+	uncommitted := !c.Writer.Written()
+	preAdmission := admission && uncommitted
 	if !preAdmission {
 		p.NonCapacityFailure = true
 	}
 	// A different channel may still have the checkpoint. Avoid repeating a
 	// failed rebuild on the same channel within this request.
-	checkpointConflict := !c.Writer.Written() && isClaudeCheckpointMismatch(err)
-	if !admission && !isProviderRateLimit(err) && !checkpointConflict {
+	checkpointConflict := uncommitted && isClaudeCheckpointMismatch(err)
+	enrolled := uncommitted && c.Request != nil &&
+		claudeConversationSubjects.applies(c.Request.Method, p.RequestPath, channelID)
+	// Every retry of a signed turn must keep its checkpoint identity, even
+	// after an unrelated upstream failure such as exhausted provider credits.
+	if enrolled && len(p.conversationChannels) == 0 {
+		p.conversationChannels = slices.Collect(maps.Keys(claudeConversationSubjects.channels))
+	}
+	storeOutage := enrolled && isClaudeConversationStoreUnavailable(err)
+	if !admission && !isProviderRateLimit(err) && !checkpointConflict && !storeOutage {
 		return
 	}
 	// Within this request, do not resend to a channel that just refused it.
@@ -60,6 +71,10 @@ func isProviderRateLimit(err *types.NewAPIError) bool {
 
 func isClaudeCheckpointMismatch(err *types.NewAPIError) bool {
 	return err != nil && err.StatusCode == http.StatusConflict && err.ToClaudeError().Type == "checkpoint_mismatch"
+}
+
+func isClaudeConversationStoreUnavailable(err *types.NewAPIError) bool {
+	return err != nil && err.StatusCode == http.StatusServiceUnavailable && err.ToClaudeError().Type == "conversation_store_unavailable"
 }
 
 func isNativeAdmissionFailure(err *types.NewAPIError) bool {

@@ -42,7 +42,7 @@ func channelWithNativeCapacity(c *gin.Context, info *relaycommon.RelayInfo, p *s
 		if group == "" {
 			break
 		}
-		next, pickErr := model.GetRandomSatisfiedChannel(group, p.ModelName, 0, p.RequestPath, skipped...)
+		next, pickErr := p.PickChannel(group, 0, skipped)
 		if pickErr != nil || next == nil || slices.Contains(skipped, next.Id) {
 			break
 		}
