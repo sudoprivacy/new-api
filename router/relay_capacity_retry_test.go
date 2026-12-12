@@ -39,6 +39,7 @@ func TestClaudeCapacityFailoverPreservesScopeAndAffinity(t *testing.T) {
 			interruptedStream   bool
 			finalReceipt        bool
 			terminalStreamError bool
+			preludeFailure      string
 			wantStatus          int
 			wantPrimary         int32
 			wantFallback        int32
@@ -46,6 +47,10 @@ func TestClaudeCapacityFailoverPreservesScopeAndAffinity(t *testing.T) {
 			{name: "interrupted_after_final_receipt", stream: true, interruptedStream: true, finalReceipt: true, wantStatus: 200, wantPrimary: 1},
 			{name: "interrupted_after_output", stream: true, interruptedStream: true, wantStatus: 200, wantPrimary: 1},
 			{name: "rate_limited_after_output", stream: true, terminalStreamError: true, wantStatus: 200, wantPrimary: 1},
+			{name: "rate_limited_after_history_progress", stream: true, pinned: 42, preludeFailure: "upstream_rate_limit", fallbackSucceeds: true, wantStatus: 200, wantPrimary: 1, wantFallback: 1},
+			{name: "native_capacity_after_history_progress", stream: true, pinned: 42, preludeFailure: "no_available_accounts", fallbackSucceeds: true, wantStatus: 200, wantPrimary: 1, wantFallback: 1},
+			{name: "rate_limited_after_progress_with_hard_affinity", stream: true, pinned: 42, preludeFailure: "upstream_rate_limit", skipRetry: true, wantStatus: 200, wantPrimary: 1},
+			{name: "rate_limited_after_progress_with_no_remaining_capacity", stream: true, preludeFailure: "upstream_rate_limit", wantStatus: 200, wantPrimary: 1, wantFallback: 1},
 			{name: "completed_stream_records_affinity", stream: true, wantStatus: 200, wantPrimary: 1},
 			{name: "lower_priority_affinity", pinned: 74, wantStatus: 200, wantPrimary: 1, wantFallback: 1},
 			{name: "lower_priority_stream", pinned: 74, stream: true, wantStatus: 200, wantPrimary: 1, wantFallback: 1},
@@ -96,6 +101,16 @@ func TestClaudeCapacityFailoverPreservesScopeAndAffinity(t *testing.T) {
 					}
 					if test.stream {
 						w.Header().Set("Content-Type", "text/event-stream")
+						if test.preludeFailure != "" {
+							_, _ = io.WriteString(w, "event: ping\ndata: "+`{"type":"ping","sudoapi_history":{"phase":"replaying","completed_turns":72,"total_turns":116}}`+"\n\n")
+							w.(http.Flusher).Flush()
+							message := "provider limit"
+							if test.preludeFailure == "no_available_accounts" {
+								message = "No available accounts"
+							}
+							_, _ = fmt.Fprintf(w, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":%q,\"message\":%q}}\n\n", test.preludeFailure, message)
+							return
+						}
 						_, _ = io.WriteString(w, "event: message_start\ndata: "+`{"type":"message_start","message":{"id":"msg_capacity_fixture","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[],"usage":{"input_tokens":2,"output_tokens":0}}}`+"\n\nevent: content_block_delta\ndata: "+`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"RECOVERED"}}`+"\n\n")
 						if test.terminalStreamError {
 							_, _ = io.WriteString(w, "event: error\ndata: "+`{"type":"error","error":{"type":"upstream_rate_limit","code":429,"message":"provider limit"}}`+"\n\n")
@@ -122,6 +137,14 @@ func TestClaudeCapacityFailoverPreservesScopeAndAffinity(t *testing.T) {
 						return
 					}
 					if test.fallbackSucceeds {
+						if test.stream {
+							w.Header().Set("Content-Type", "text/event-stream")
+							_, _ = io.WriteString(w, "event: message_start\ndata: "+`{"type":"message_start","message":{"id":"msg_fallback_fixture","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[],"usage":{"input_tokens":2,"output_tokens":0}}}`+"\n\n")
+							_, _ = io.WriteString(w, "event: content_block_delta\ndata: "+`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"RECOVERED"}}`+"\n\n")
+							_, _ = io.WriteString(w, "event: message_delta\ndata: "+`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}`+"\n\n")
+							_, _ = io.WriteString(w, "event: message_stop\ndata: "+`{"type":"message_stop"}`+"\n\n")
+							return
+						}
 						_, _ = io.WriteString(w, `{"id":"msg_fallback_fixture","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"RECOVERED"}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":1}}`)
 						return
 					}
@@ -176,6 +199,24 @@ func TestClaudeCapacityFailoverPreservesScopeAndAffinity(t *testing.T) {
 				bound, found := service.GetPreferredChannelByAffinity(verify, "claude-sonnet-4-6", "default")
 				var consumes []model.Log
 				require.NoError(t, model.DB.Where("type = ?", model.LogTypeConsume).Find(&consumes).Error)
+				if test.preludeFailure != "" {
+					assert.Contains(t, response.Body.String(), `"completed_turns":72`)
+					if test.fallbackSucceeds {
+						assert.Equal(t, 1, strings.Count(response.Body.String(), "event: message_start"))
+						assert.Equal(t, 1, strings.Count(response.Body.String(), "event: message_stop"))
+						assert.NotContains(t, response.Body.String(), "event:error")
+					} else {
+						assert.Equal(t, test.skipRetry, found)
+						if test.skipRetry {
+							assert.Equal(t, test.pinned, bound)
+						}
+						assert.Equal(t, 1, strings.Count(response.Body.String(), "event:error"))
+						assert.Contains(t, response.Body.String(), `"code":429`)
+						assert.NotContains(t, response.Body.String(), "message_start")
+						assert.Empty(t, consumes)
+						return
+					}
+				}
 				if test.interruptedStream {
 					assert.False(t, found, "a partial stream must not establish channel affinity")
 					result := response.Body.String()

@@ -38,7 +38,7 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	// A different channel may still have the checkpoint. Avoid repeating a
 	// failed rebuild on the same channel within this request.
 	checkpointConflict := uncommitted && isClaudeCheckpointMismatch(err)
-	enrolled := uncommitted && c.Request != nil &&
+	enrolled := (uncommitted || CanRetryAfterClaudePrelude(c, err)) && c.Request != nil &&
 		claudeConversationSubjects.applies(c.Request.Method, p.RequestPath, channelID)
 	// Every retry of a signed turn must keep its checkpoint identity, even
 	// after an unrelated upstream failure such as exhausted provider credits.
@@ -66,7 +66,21 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 }
 
 func isProviderRateLimit(err *types.NewAPIError) bool {
-	return err != nil && err.StatusCode == http.StatusTooManyRequests && err.ToClaudeError().Type == "upstream_rate_limit"
+	if err == nil || err.StatusCode != http.StatusTooManyRequests {
+		return false
+	}
+	switch err.ToClaudeError().Type {
+	case "upstream_rate_limit", "rate_limit_error":
+		return true
+	default:
+		return false
+	}
+}
+
+// CanRetryAfterClaudePrelude permits an explicit capacity rejection within the
+// existing SSE response. The caller still applies ordinary retry policy.
+func CanRetryAfterClaudePrelude(c *gin.Context, err *types.NewAPIError) bool {
+	return common.HasOnlySSEPrelude(c) && (isProviderRateLimit(err) || isNativeAdmissionFailure(err))
 }
 
 func isClaudeCheckpointMismatch(err *types.NewAPIError) bool {

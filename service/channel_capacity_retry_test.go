@@ -169,12 +169,15 @@ func TestConversationRetryStaysOnEnrolledGroupMembers(t *testing.T) {
 		name, kind, message string
 		status              int
 		excluded            bool
+		prelude             bool
 	}{
-		{"store outage", "conversation_store_unavailable", "The SDK conversation store is temporarily unavailable", 503, true},
-		{"capacity", "no_available_accounts", "No available accounts", 503, true},
-		{"rate limit", "upstream_rate_limit", "Rate limited", 429, true},
-		{"checkpoint mismatch", "checkpoint_mismatch", "Conversation history rejected", 409, true},
-		{"overload", "upstream_overloaded", "Overloaded", 503, false},
+		{"store outage", "conversation_store_unavailable", "The SDK conversation store is temporarily unavailable", 503, true, false},
+		{"capacity", "no_available_accounts", "No available accounts", 503, true, false},
+		{"rate limit", "upstream_rate_limit", "Rate limited", 429, true, false},
+		{"capacity after progress", "no_available_accounts", "No available accounts", 503, true, true},
+		{"rate limit after progress", "upstream_rate_limit", "Rate limited", 429, true, true},
+		{"checkpoint mismatch", "checkpoint_mismatch", "Conversation history rejected", 409, true, false},
+		{"overload", "upstream_overloaded", "Overloaded", 503, false, false},
 	}
 	for _, memory := range []bool{false, true} {
 		for _, failure := range failures {
@@ -197,6 +200,11 @@ func TestConversationRetryStaysOnEnrolledGroupMembers(t *testing.T) {
 
 				c, _ := gin.CreateTestContext(httptest.NewRecorder())
 				c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+				if failure.prelude {
+					common.TrackSSEPrelude(c)
+					c.Header("Content-Type", "text/event-stream")
+					require.NoError(t, common.WriteSSEPrelude(c, ": PING\n\n"))
+				}
 				p := &RetryParam{Ctx: c, TokenGroup: "team", ModelName: modelName, RequestPath: "/v1/messages"}
 				failed, _, err := CacheGetRandomSatisfiedChannel(p)
 				require.NoError(t, err)
@@ -216,6 +224,9 @@ func TestConversationRetryStaysOnEnrolledGroupMembers(t *testing.T) {
 					assert.Empty(t, p.ExhaustedChannels)
 				}
 				assert.Equal(t, failure.name != "capacity", p.NonCapacityFailure)
+				if failure.prelude {
+					assert.Empty(t, p.coordinatedBindings)
+				}
 
 				if failure.excluded {
 					full := types.WithClaudeError(types.ClaudeError{Type: "no_available_accounts", Message: "No available accounts"}, http.StatusServiceUnavailable)
@@ -224,7 +235,7 @@ func TestConversationRetryStaysOnEnrolledGroupMembers(t *testing.T) {
 					next, _, err := CacheGetRandomSatisfiedChannel(p)
 					require.NoError(t, err)
 					assert.Nil(t, next)
-					if failure.name != "capacity" {
+					if failure.name != "capacity" && failure.name != "capacity after progress" {
 						assert.Same(t, upstream, p.TerminalError)
 					}
 				}

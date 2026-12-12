@@ -10,7 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -105,4 +107,70 @@ func TestCommittedClaudeErrorCannotRequestChannelRetry(t *testing.T) {
 	require.True(t, shouldRetry(c, internal, 3))
 	upstream := types.WithClaudeError(types.ClaudeError{Type: "channel:error"}, 503, types.ErrOptionWithSkipRetry())
 	require.False(t, shouldRetry(c, upstream, 3))
+}
+
+func TestClaudeCapacityRetryAfterTransportPrelude(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, message                          string
+		status, retries                              int
+		untracked, canceled, pinned, skipRetry, want bool
+	}{
+		{name: "SDK rate limit", kind: "upstream_rate_limit", status: 429, retries: 1, want: true},
+		{name: "provider rate limit", kind: "rate_limit_error", status: 429, retries: 1, want: true},
+		{name: "native admission", kind: "no_available_accounts", message: "No available accounts: no schedulable capacity", status: 503, retries: 1, want: true},
+		{name: "unknown 429", kind: "api_error", status: 429, retries: 1},
+		{name: "upstream overload", kind: "upstream_overloaded", status: 503, retries: 1},
+		{name: "untracked stream", kind: "upstream_rate_limit", status: 429, retries: 1, untracked: true},
+		{name: "canceled client", kind: "upstream_rate_limit", status: 429, retries: 1, canceled: true},
+		{name: "pinned channel", kind: "upstream_rate_limit", status: 429, retries: 1, pinned: true},
+		{name: "explicit skip", kind: "upstream_rate_limit", status: 429, retries: 1, skipRetry: true},
+		{name: "budget spent", kind: "upstream_rate_limit", status: 429},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(out)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(ctx)
+			if !tc.untracked {
+				common.TrackSSEPrelude(c)
+			}
+			if tc.pinned {
+				c.Set("specific_channel_id", 42)
+			}
+			helper.SetEventStreamHeaders(c)
+			require.NoError(t, helper.PingData(c))
+			helper.ClaudeChunkData(c, dto.ClaudeResponse{Type: "ping"}, `{"type":"ping","sudoapi_history":{"phase":"replaying","completed_turns":72,"total_turns":116}}`)
+			require.Contains(t, out.Body.String(), `"completed_turns":72`)
+			if tc.canceled {
+				cancel()
+			}
+			failure := types.WithClaudeError(types.ClaudeError{Type: tc.kind, Message: tc.message}, tc.status)
+			if tc.skipRetry {
+				types.ErrOptionWithSkipRetry()(failure)
+			}
+			require.Equal(t, tc.want, shouldRetry(c, failure, tc.retries))
+		})
+	}
+}
+
+func TestClaudeRetryDoesNotResumeAfterUnclassifiedWrites(t *testing.T) {
+	for _, frame := range []string{"message_start", "content_block_delta", "future_frame", "unclassified bytes"} {
+		t.Run(frame, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			common.TrackSSEPrelude(c)
+			helper.SetEventStreamHeaders(c)
+			require.NoError(t, helper.PingData(c))
+			if frame == "unclassified bytes" {
+				_, err := c.Writer.WriteString("unclassified bytes")
+				require.NoError(t, err)
+			} else {
+				helper.ClaudeChunkData(c, dto.ClaudeResponse{Type: frame}, fmt.Sprintf(`{"type":%q}`, frame))
+			}
+			require.NoError(t, helper.PingData(c))
+			failure := types.WithClaudeError(types.ClaudeError{Type: "upstream_rate_limit"}, http.StatusTooManyRequests)
+			require.False(t, shouldRetry(c, failure, 1))
+		})
+	}
 }

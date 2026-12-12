@@ -120,6 +120,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		newAPIError = types.NewError(err, types.ErrorCodeGenRelayInfoFailed)
 		return
 	}
+	if relayFormat == types.RelayFormatClaude && relayInfo.IsStream {
+		common.TrackSSEPrelude(c)
+	}
 
 	needSensitiveCheck := setting.ShouldCheckPromptSensitive()
 	needCountToken := constant.CountToken
@@ -407,7 +410,8 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 }
 
 func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) bool {
-	if openaiErr == nil || c.Writer.Written() {
+	if openaiErr == nil || (c.Request != nil && c.Request.Context().Err() != nil) ||
+		(c.Writer.Written() && !service.CanRetryAfterClaudePrelude(c, openaiErr)) {
 		return false
 	}
 	if service.ShouldSkipRetryAfterChannelAffinityFailure(c) {

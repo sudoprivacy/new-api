@@ -287,3 +287,27 @@ func TestClaudeCommittedReplyUsesOnlyTrustedHopMetadata(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeCommittedReplyRejectsRetryBeforeMessageStart(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	for _, stamped := range []bool{false, true} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		upstream := httptest.NewRequest(http.MethodPost, "https://site.test/v1/messages", nil)
+		if stamped {
+			upstream.Header.Set("X-Sudorouter-Conversation-Subject", "fixture from the outgoing relay")
+		}
+		response := &http.Response{
+			StatusCode: http.StatusOK, Header: http.Header{"X-Sudoapi-Accounting-Source": {"committed_reply"}}, Request: upstream,
+			Body: io.NopCloser(strings.NewReader("data: {\"type\":\"ping\"}\n\ndata: {\"type\":\"error\",\"error\":{\"type\":\"upstream_rate_limit\",\"message\":\"rate limited\"}}\n\n")),
+		}
+		info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-example"}}
+		usage, failure := ClaudeStreamHandler(c, response, info)
+		require.Nil(t, usage)
+		require.NotNil(t, failure)
+		require.Equal(t, http.StatusTooManyRequests, failure.StatusCode)
+		require.Equal(t, stamped, types.IsSkipRetryError(failure))
+	}
+}

@@ -215,7 +215,7 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		}
 	})
 	if err != nil {
-		if messageStarted {
+		if messageStarted || claudeInfo.Usage.CommittedReply {
 			types.ErrOptionWithSkipRetry()(err)
 		}
 		return nil, err
