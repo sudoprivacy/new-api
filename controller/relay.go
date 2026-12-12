@@ -250,7 +250,8 @@ relayAttempts:
 			newAPIError = relayHandler(c, relayInfo)
 		}
 
-		capacity.Finish(newAPIError, c.Writer.Written(), true)
+		replyStarted := c.Writer.Written() && !common.HasOnlySSEPrelude(c)
+		capacity.Finish(newAPIError, replyStarted, true)
 		capacity = nil
 
 		if newAPIError == nil {
