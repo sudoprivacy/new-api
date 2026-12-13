@@ -17,6 +17,9 @@ import (
 
 const claudeConversationSubjectHeader = "X-Sudorouter-Conversation-Subject"
 const claudeConversationAccountingHeader = "X-Sudoapi-Accounting-Source"
+const claudeConversationAccountingModeHeader = "X-Sudoapi-Accounting-Mode"
+const claudeConversationAccountingMode = "sse-v1"
+const ClaudeCommittedReplyEvent = "sudoapi_committed_reply"
 
 type claudeConversationFederation struct {
 	key      []byte
@@ -86,6 +89,7 @@ func (s *claudeConversationFederation) applies(method, path string, channelID in
 func (s *claudeConversationFederation) stamp(req *http.Request, channelID, userID int, now time.Time) error {
 	// Request passthrough and overrides cannot supply the router's reserved assertion.
 	req.Header.Del(claudeConversationSubjectHeader)
+	req.Header.Del(claudeConversationAccountingModeHeader)
 	if !s.applies(req.Method, req.URL.Path, channelID) {
 		return nil
 	}
@@ -108,6 +112,7 @@ func (s *claudeConversationFederation) stamp(req *http.Request, channelID, userI
 	assertion := "v1." + subject + "." + strconv.FormatInt(now.Add(time.Minute).Unix(), 10)
 	hop := sha256.Sum256([]byte(credential))
 	req.Header.Set(claudeConversationSubjectHeader, assertion+"."+s.signature(assertion+"."+hex.EncodeToString(hop[:])))
+	req.Header.Set(claudeConversationAccountingModeHeader, claudeConversationAccountingMode)
 	return nil
 }
 
@@ -119,7 +124,14 @@ func TakeClaudeCommittedReply(resp *http.Response) bool {
 	}
 	values := resp.Header.Values(claudeConversationAccountingHeader)
 	resp.Header.Del(claudeConversationAccountingHeader)
-	return len(values) == 1 && values[0] == "committed_reply" &&
-		resp.StatusCode == http.StatusOK && resp.Request != nil && resp.Request.URL != nil &&
+	return len(values) == 1 && values[0] == "committed_reply" && isAuthenticatedClaudeReply(resp)
+}
+
+func AcceptsClaudeCommittedReplyEvent(resp *http.Response) bool {
+	return isAuthenticatedClaudeReply(resp) && resp.Request.Header.Get(claudeConversationAccountingModeHeader) == claudeConversationAccountingMode
+}
+
+func isAuthenticatedClaudeReply(resp *http.Response) bool {
+	return resp != nil && resp.StatusCode == http.StatusOK && resp.Request != nil && resp.Request.URL != nil &&
 		resp.Request.URL.Scheme == "https" && resp.Request.Header.Get(claudeConversationSubjectHeader) != ""
 }

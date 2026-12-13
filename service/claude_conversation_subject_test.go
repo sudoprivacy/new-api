@@ -18,6 +18,7 @@ func TestClaudeConversationSubjectIsBoundToCallerAndChannel(t *testing.T) {
 		r, err := http.NewRequest(method, address, nil)
 		require.NoError(t, err)
 		r.Header.Set(claudeConversationSubjectHeader, "untrusted caller field")
+		r.Header.Set(claudeConversationAccountingModeHeader, claudeConversationAccountingMode)
 		return r
 	}
 	first := request(http.MethodPost, "https://first.invalid/v1/messages")
@@ -25,6 +26,7 @@ func TestClaudeConversationSubjectIsBoundToCallerAndChannel(t *testing.T) {
 	require.NoError(t, signer.stamp(first, 11, 19, now))
 	const expected = "v1.56e4d2ae8ed94def51c270b704997b79367ed9f3f3bef2c009738dd7985fbf31.1796900060.113ba5120cb4d55e9106c8e2ea528e773ebac17727bf99138f8e2d448fff929d"
 	require.Equal(t, expected, first.Header.Get(claudeConversationSubjectHeader))
+	require.Equal(t, claudeConversationAccountingMode, first.Header.Get(claudeConversationAccountingModeHeader))
 
 	second := request(http.MethodPost, "https://second.invalid/v1/messages")
 	second.Header.Set("Authorization", "Bearer fixture-channel-two")
@@ -40,8 +42,10 @@ func TestClaudeConversationSubjectIsBoundToCallerAndChannel(t *testing.T) {
 		third := request(http.MethodPost, "https://third.invalid/v1/messages")
 		require.NoError(t, config.stamp(third, 99, 19, now))
 		require.Empty(t, third.Header.Get(claudeConversationSubjectHeader))
+		require.Empty(t, third.Header.Get(claudeConversationAccountingModeHeader))
 	}
 	invalid := request(http.MethodPost, "http://third.invalid/v1/messages")
 	require.Error(t, signer.stamp(invalid, 11, 19, now))
 	require.Empty(t, invalid.Header.Get(claudeConversationSubjectHeader))
+	require.Empty(t, invalid.Header.Get(claudeConversationAccountingModeHeader))
 }
