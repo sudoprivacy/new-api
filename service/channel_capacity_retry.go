@@ -18,7 +18,7 @@ import (
 // audit and the evidence required by the reset coordinator.
 func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError, channelID int) {
 	admission := isNativeAdmissionFailure(err)
-	keepTerminal := isProviderRateLimit(p.TerminalError) || isClaudeCheckpointMismatch(p.TerminalError) ||
+	keepTerminal := isChannelCapacity429(p.TerminalError) || isClaudeCheckpointMismatch(p.TerminalError) ||
 		(len(p.conversationChannels) != 0 && isClaudeConversationStoreUnavailable(p.TerminalError))
 	if !admission || !keepTerminal || types.IsSkipRetryError(err) {
 		p.TerminalError = err
@@ -46,7 +46,7 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 		p.conversationChannels = slices.Collect(maps.Keys(claudeConversationSubjects.channels))
 	}
 	storeOutage := enrolled && isClaudeConversationStoreUnavailable(err)
-	if !admission && !isProviderRateLimit(err) && !checkpointConflict && !storeOutage {
+	if !admission && !isChannelCapacity429(err) && !checkpointConflict && !storeOutage {
 		return
 	}
 	// Within this request, do not resend to a channel that just refused it.
@@ -65,12 +65,12 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	}
 }
 
-func isProviderRateLimit(err *types.NewAPIError) bool {
+func isChannelCapacity429(err *types.NewAPIError) bool {
 	if err == nil || err.StatusCode != http.StatusTooManyRequests {
 		return false
 	}
 	switch err.ToClaudeError().Type {
-	case "upstream_rate_limit", "rate_limit_error":
+	case "upstream_rate_limit", "rate_limit_error", "backend_busy":
 		return true
 	default:
 		return false
@@ -80,7 +80,7 @@ func isProviderRateLimit(err *types.NewAPIError) bool {
 // CanRetryAfterClaudePrelude permits an explicit capacity rejection within the
 // existing SSE response. The caller still applies ordinary retry policy.
 func CanRetryAfterClaudePrelude(c *gin.Context, err *types.NewAPIError) bool {
-	return common.HasOnlySSEPrelude(c) && (isProviderRateLimit(err) || isNativeAdmissionFailure(err))
+	return common.HasOnlySSEPrelude(c) && (isChannelCapacity429(err) || isNativeAdmissionFailure(err))
 }
 
 func isClaudeCheckpointMismatch(err *types.NewAPIError) bool {

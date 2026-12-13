@@ -53,6 +53,7 @@ func TestClaudeCapacityFailoverPreservesScopeAndAffinity(t *testing.T) {
 			{name: "interrupted_after_output", stream: true, interruptedStream: true, wantStatus: 200, wantPrimary: 1},
 			{name: "rate_limited_after_output", stream: true, terminalStreamError: true, wantStatus: 200, wantPrimary: 1},
 			{name: "rate_limited_after_history_progress", stream: true, pinned: 42, preludeFailure: "upstream_rate_limit", fallbackSucceeds: true, wantStatus: 200, wantPrimary: 1, wantFallback: 1},
+			{name: "worker_busy_after_history_progress", stream: true, pinned: 42, preludeFailure: "backend_busy", fallbackSucceeds: true, wantStatus: 200, wantPrimary: 1, wantFallback: 1},
 			{name: "native_capacity_after_history_progress", stream: true, pinned: 42, preludeFailure: "no_available_accounts", fallbackSucceeds: true, wantStatus: 200, wantPrimary: 1, wantFallback: 1},
 			{name: "native_capacity_after_history_progress_cools_pool", stream: true, pinned: 42, preludeFailure: "no_available_accounts", verifyCooldown: true, fallbackSucceeds: true, wantStatus: 200, wantPrimary: 1, wantFallback: 1},
 			{name: "rate_limited_after_progress_with_hard_affinity", stream: true, pinned: 42, preludeFailure: "upstream_rate_limit", skipRetry: true, wantStatus: 200, wantPrimary: 1},
