@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -17,6 +18,8 @@ import (
 )
 
 const claudeConversationSubjectHeader = "X-Sudorouter-Conversation-Subject"
+const claudeConversationParentHeader = "X-Sudorouter-Conversation-Parent"
+const claudeSessionAffinityHeader = "X-Sudorouter-Session-Affinity"
 const claudeConversationAccountingHeader = "X-Sudoapi-Accounting-Source"
 const claudeConversationAccountingModeHeader = "X-Sudoapi-Accounting-Mode"
 const claudeConversationAccountingMode = "sse-v1"
@@ -90,6 +93,8 @@ func (s *claudeConversationFederation) applies(method, path string, channelID in
 func (s *claudeConversationFederation) stamp(req *http.Request, caller http.Header, channelID, userID int, now time.Time) error {
 	// Request passthrough and overrides cannot supply the router's reserved assertion.
 	req.Header.Del(claudeConversationSubjectHeader)
+	req.Header.Del(claudeConversationParentHeader)
+	req.Header.Del(claudeSessionAffinityHeader)
 	req.Header.Del(claudeConversationAccountingModeHeader)
 	if !s.applies(req.Method, req.URL.Path, channelID) {
 		return nil
@@ -117,9 +122,29 @@ func (s *claudeConversationFederation) stamp(req *http.Request, caller http.Head
 	if ids := caller.Values("X-Session-ID"); len(ids) != 0 {
 		req.Header[http.CanonicalHeaderKey("X-Session-ID")] = slices.Clone(ids)
 	}
+	// An affinity hint already identifies the calling session's parent. Pass
+	// only its session ID to the enrolled gateway; the hint grants no access.
+	if parent := claudeParentSession(caller); parent != "" {
+		req.Header.Set(claudeConversationParentHeader, parent)
+	}
 	req.Header.Set(claudeConversationSubjectHeader, assertion+"."+s.signature(assertion+"."+hex.EncodeToString(hop[:])))
 	req.Header.Set(claudeConversationAccountingModeHeader, claudeConversationAccountingMode)
 	return nil
+}
+
+func claudeParentSession(caller http.Header) string {
+	values := caller.Values(claudeSessionAffinityHeader)
+	if len(values) != 1 || len(values[0]) > 1024 {
+		return ""
+	}
+	var metadata struct {
+		Session string `json:"session_id"`
+	}
+	if json.Unmarshal([]byte(values[0]), &metadata) != nil || len(metadata.Session) > 256 ||
+		strings.IndexFunc(metadata.Session, func(r rune) bool { return r < 0x21 || r > 0x7e }) >= 0 {
+		return ""
+	}
+	return metadata.Session
 }
 
 // TakeClaudeCommittedReply consumes a private disposition on an authenticated
