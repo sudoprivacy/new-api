@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -75,15 +76,15 @@ func (s *claudeConversationFederation) signature(value string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func StampClaudeConversationSubject(req *http.Request, channelID, userID int) error {
-	return claudeConversationSubjects.stamp(req, channelID, userID, time.Now())
+func StampClaudeConversationSubject(req *http.Request, caller http.Header, channelID, userID int) error {
+	return claudeConversationSubjects.stamp(req, caller, channelID, userID, time.Now())
 }
 
 func (s *claudeConversationFederation) applies(method, path string, channelID int) bool {
 	return s != nil && s.channels[channelID] && method == http.MethodPost && strings.HasSuffix(path, "/v1/messages")
 }
 
-func (s *claudeConversationFederation) stamp(req *http.Request, channelID, userID int, now time.Time) error {
+func (s *claudeConversationFederation) stamp(req *http.Request, caller http.Header, channelID, userID int, now time.Time) error {
 	// Request passthrough and overrides cannot supply the router's reserved assertion.
 	req.Header.Del(claudeConversationSubjectHeader)
 	if !s.applies(req.Method, req.URL.Path, channelID) {
@@ -107,6 +108,11 @@ func (s *claudeConversationFederation) stamp(req *http.Request, channelID, userI
 	subject := s.signature("owner\x00" + strconv.Itoa(userID))
 	assertion := "v1." + subject + "." + strconv.FormatInt(now.Add(time.Minute).Unix(), 10)
 	hop := sha256.Sum256([]byte(credential))
+	// Keep an explicit caller ID across enrolled channel retries. sudoapi
+	// validates its cardinality and checks it against body metadata.
+	if ids := caller.Values("X-Session-ID"); len(ids) != 0 {
+		req.Header[http.CanonicalHeaderKey("X-Session-ID")] = slices.Clone(ids)
+	}
 	req.Header.Set(claudeConversationSubjectHeader, assertion+"."+s.signature(assertion+"."+hex.EncodeToString(hop[:])))
 	return nil
 }
