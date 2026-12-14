@@ -418,9 +418,12 @@ func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) b
 	if service.ShouldSkipRetryAfterChannelAffinityFailure(c) {
 		return false
 	}
-	// sudoapi: A busy conversation cannot admit another concurrent copy.
-	if openaiErr.StatusCode == http.StatusConflict && openaiErr.ToOpenAIError().Type == "conversation_in_progress" {
-		return false
+	// sudoapi: Retrying cannot repair a conflicting binding or admit a second writer.
+	if openaiErr.StatusCode == http.StatusConflict {
+		switch openaiErr.ToOpenAIError().Type {
+		case "conversation_in_progress", "session_backend_conflict":
+			return false
+		}
 	}
 	// An upstream Claude type is free text and can also start with "channel:".
 	if types.IsChannelError(openaiErr) && openaiErr.GetErrorType() != types.ErrorTypeClaudeError {

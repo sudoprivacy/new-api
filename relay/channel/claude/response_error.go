@@ -26,7 +26,7 @@ func claudeResponseError(frame *dto.ClaudeResponse, resp *http.Response) *types.
 		status = http.StatusTooManyRequests
 	case "upstream_overloaded", "no_available_accounts":
 		status = http.StatusServiceUnavailable
-	case "checkpoint_mismatch", "conversation_in_progress":
+	case "checkpoint_mismatch", "conversation_in_progress", "session_backend_conflict":
 		status = http.StatusConflict
 	}
 	return types.WithClaudeError(*detail, status)

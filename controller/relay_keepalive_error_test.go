@@ -79,6 +79,7 @@ func TestClaudeTerminalErrorPreservesUpstreamHTTPFailure(t *testing.T) {
 		{503, "no_available_accounts"},
 		{409, "checkpoint_mismatch"},
 		{409, "conversation_in_progress"},
+		{409, "session_backend_conflict"},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
@@ -87,7 +88,7 @@ func TestClaudeTerminalErrorPreservesUpstreamHTTPFailure(t *testing.T) {
 			resp := &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(
 				fmt.Sprintf(`{"type":"error","error":{"type":%q,"message":"test failure"}}`, tc.kind)))}
 			err := service.RelayErrorHandler(c, resp, false)
-			if tc.kind == "conversation_in_progress" {
+			if tc.kind == "conversation_in_progress" || tc.kind == "session_backend_conflict" {
 				require.False(t, shouldRetry(c, err, 3))
 			}
 			helper.SetEventStreamHeaders(c)
