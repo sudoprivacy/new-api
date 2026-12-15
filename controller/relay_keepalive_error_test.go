@@ -78,6 +78,7 @@ func TestClaudeTerminalErrorPreservesUpstreamHTTPFailure(t *testing.T) {
 		{429, "upstream_rate_limit"},
 		{503, "no_available_accounts"},
 		{409, "checkpoint_mismatch"},
+		{409, "unknown_session"},
 		{409, "conversation_in_progress"},
 		{409, "session_backend_conflict"},
 	} {
@@ -93,6 +94,9 @@ func TestClaudeTerminalErrorPreservesUpstreamHTTPFailure(t *testing.T) {
 			}
 			helper.SetEventStreamHeaders(c)
 			require.NoError(t, helper.PingData(c))
+			if tc.kind == "unknown_session" {
+				require.False(t, shouldRetry(c, err, 3))
+			}
 			writeRelayError(c, types.RelayFormatClaude, err)
 			require.Equal(t, http.StatusOK, recorder.Code)
 			_, data, ok := strings.Cut(recorder.Body.String(), "data:")

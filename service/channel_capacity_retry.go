@@ -18,7 +18,7 @@ import (
 // audit and the evidence required by the reset coordinator.
 func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError, channelID int) {
 	admission := isNativeAdmissionFailure(err)
-	keepTerminal := isChannelCapacity429(p.TerminalError) || isClaudeCheckpointMismatch(p.TerminalError) ||
+	keepTerminal := isChannelCapacity429(p.TerminalError) || isClaudeCheckpointRejection(p.TerminalError) ||
 		(len(p.conversationChannels) != 0 && isClaudeConversationStoreUnavailable(p.TerminalError))
 	if !admission || !keepTerminal || types.IsSkipRetryError(err) {
 		p.TerminalError = err
@@ -37,7 +37,7 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	}
 	// A different channel may still have the checkpoint. Avoid repeating a
 	// failed rebuild on the same channel within this request.
-	checkpointConflict := uncommitted && isClaudeCheckpointMismatch(err)
+	checkpointConflict := uncommitted && isClaudeCheckpointRejection(err)
 	enrolled := (uncommitted || CanRetryAfterClaudePrelude(c, err)) && c.Request != nil &&
 		claudeConversationSubjects.applies(c.Request.Method, p.RequestPath, channelID)
 	// Every retry of a signed turn must keep its checkpoint identity, even
@@ -83,8 +83,16 @@ func CanRetryAfterClaudePrelude(c *gin.Context, err *types.NewAPIError) bool {
 	return common.HasOnlySSEPrelude(c) && (isChannelCapacity429(err) || isNativeAdmissionFailure(err))
 }
 
-func isClaudeCheckpointMismatch(err *types.NewAPIError) bool {
-	return err != nil && err.StatusCode == http.StatusConflict && err.ToClaudeError().Type == "checkpoint_mismatch"
+func isClaudeCheckpointRejection(err *types.NewAPIError) bool {
+	if err == nil || err.StatusCode != http.StatusConflict {
+		return false
+	}
+	switch err.ToClaudeError().Type {
+	case "checkpoint_mismatch", "unknown_session":
+		return true
+	default:
+		return false
+	}
 }
 
 func isClaudeConversationStoreUnavailable(err *types.NewAPIError) bool {

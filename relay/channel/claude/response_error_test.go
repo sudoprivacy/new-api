@@ -14,6 +14,7 @@ func TestClaudeStreamSessionErrorWithoutNumericStatus(t *testing.T) {
 		status int
 	}{
 		{"checkpoint_mismatch", http.StatusConflict},
+		{"unknown_session", http.StatusConflict},
 		{"conversation_in_progress", http.StatusConflict},
 		{"session_backend_conflict", http.StatusConflict},
 		{"unexpected_error", http.StatusInternalServerError},

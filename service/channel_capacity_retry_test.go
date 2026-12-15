@@ -118,9 +118,12 @@ func TestCapacityRetrySelectsRemainingGroupMemberAndReturnsProviderLimit(t *test
 	assert.True(t, p.NonCapacityFailure)
 }
 
-func TestCheckpointMismatchTriesOtherAuthorizedChannelsOnce(t *testing.T) {
-	for _, transport := range []string{"http", "sse"} {
-		t.Run(transport, func(t *testing.T) {
+func TestCheckpointRejectionTriesOtherAuthorizedChannelsOnce(t *testing.T) {
+	for _, tc := range []struct{ kind, transport string }{
+		{"checkpoint_mismatch", "http"}, {"checkpoint_mismatch", "sse"},
+		{"unknown_session", "http"}, {"unknown_session", "sse"},
+	} {
+		t.Run(tc.kind+"/"+tc.transport, func(t *testing.T) {
 			db := setupChannelSelectAutoGroupsTest(t)
 			const modelName = "checkpoint-replay-model"
 			createChannelSelectAutoGroupsChannel(t, db, 411, "team", modelName)
@@ -133,12 +136,13 @@ func TestCheckpointMismatchTriesOtherAuthorizedChannelsOnce(t *testing.T) {
 			first, _, err := CacheGetRandomSatisfiedChannel(p)
 			require.NoError(t, err)
 			require.NotNil(t, first)
-			conflict := types.WithClaudeError(types.ClaudeError{Type: "checkpoint_mismatch", Message: "This conversation checkpoint is unavailable"}, http.StatusConflict)
-			if transport == "http" {
+			conflict := types.WithClaudeError(types.ClaudeError{Type: tc.kind, Message: "This conversation checkpoint is unavailable"}, http.StatusConflict)
+			if tc.transport == "http" {
 				conflict = RelayErrorHandler(c, &http.Response{StatusCode: http.StatusConflict, Body: io.NopCloser(strings.NewReader(
-					`{"type":"error","error":{"type":"checkpoint_mismatch","message":"This conversation checkpoint is unavailable"}}`))}, false)
+					fmt.Sprintf(`{"type":"error","error":{"type":%q,"message":"This conversation checkpoint is unavailable"}}`, tc.kind)))}, false)
 			}
 			p.RecordChannelFailure(c, conflict, first.Id)
+			require.Equal(t, []int{first.Id}, p.ExhaustedChannels)
 			p.IncreaseRetry()
 
 			second, _, err := CacheGetRandomSatisfiedChannel(p)
