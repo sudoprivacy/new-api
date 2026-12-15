@@ -265,8 +265,8 @@ relayAttempts:
 		processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError)
 
 		// sudoapi: Retry explicit admission failures against remaining authorized channels.
-		retryParam.RecordChannelFailure(c, newAPIError, channel.Id)
-		if !shouldRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry()) {
+		retrySignedSession := retryParam.RecordChannelFailure(c, newAPIError, channel.Id)
+		if !shouldRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry(), retrySignedSession) {
 			break
 		}
 	}
@@ -410,7 +410,7 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 	return channel, nil
 }
 
-func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) bool {
+func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int, retrySignedSession bool) bool {
 	if openaiErr == nil || (c.Request != nil && c.Request.Context().Err() != nil) ||
 		(c.Writer.Written() && !service.CanRetryAfterClaudePrelude(c, openaiErr)) {
 		return false
@@ -448,7 +448,7 @@ func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) b
 	if operation_setting.IsAlwaysSkipRetryCode(openaiErr.GetErrorCode()) {
 		return false
 	}
-	return operation_setting.ShouldRetryByStatusCode(code)
+	return retrySignedSession || operation_setting.ShouldRetryByStatusCode(code)
 }
 
 func processChannelError(c *gin.Context, channelError types.ChannelError, err *types.NewAPIError) {

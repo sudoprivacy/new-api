@@ -90,12 +90,12 @@ func TestClaudeTerminalErrorPreservesUpstreamHTTPFailure(t *testing.T) {
 				fmt.Sprintf(`{"type":"error","error":{"type":%q,"message":"test failure"}}`, tc.kind)))}
 			err := service.RelayErrorHandler(c, resp, false)
 			if tc.kind == "conversation_in_progress" || tc.kind == "session_backend_conflict" {
-				require.False(t, shouldRetry(c, err, 3))
+				require.False(t, shouldRetry(c, err, 3, false))
 			}
 			helper.SetEventStreamHeaders(c)
 			require.NoError(t, helper.PingData(c))
 			if tc.kind == "unknown_session" {
-				require.False(t, shouldRetry(c, err, 3))
+				require.False(t, shouldRetry(c, err, 3, false))
 			}
 			writeRelayError(c, types.RelayFormatClaude, err)
 			require.Equal(t, http.StatusOK, recorder.Code)
@@ -109,9 +109,9 @@ func TestClaudeTerminalErrorPreservesUpstreamHTTPFailure(t *testing.T) {
 func TestCommittedClaudeErrorCannotRequestChannelRetry(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	internal := types.NewError(errors.New("model mapping"), types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
-	require.True(t, shouldRetry(c, internal, 3))
+	require.True(t, shouldRetry(c, internal, 3, false))
 	upstream := types.WithClaudeError(types.ClaudeError{Type: "channel:error"}, 503, types.ErrOptionWithSkipRetry())
-	require.False(t, shouldRetry(c, upstream, 3))
+	require.False(t, shouldRetry(c, upstream, 3, false))
 }
 
 func TestClaudeCapacityRetryAfterTransportPrelude(t *testing.T) {
@@ -154,7 +154,7 @@ func TestClaudeCapacityRetryAfterTransportPrelude(t *testing.T) {
 			if tc.skipRetry {
 				types.ErrOptionWithSkipRetry()(failure)
 			}
-			require.Equal(t, tc.want, shouldRetry(c, failure, tc.retries))
+			require.Equal(t, tc.want, shouldRetry(c, failure, tc.retries, false))
 		})
 	}
 }
@@ -175,7 +175,7 @@ func TestClaudeRetryDoesNotResumeAfterUnclassifiedWrites(t *testing.T) {
 			}
 			require.NoError(t, helper.PingData(c))
 			failure := types.WithClaudeError(types.ClaudeError{Type: "upstream_rate_limit"}, http.StatusTooManyRequests)
-			require.False(t, shouldRetry(c, failure, 1))
+			require.False(t, shouldRetry(c, failure, 1, false))
 		})
 	}
 }

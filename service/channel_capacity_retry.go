@@ -15,8 +15,9 @@ import (
 )
 
 // RecordChannelFailure keeps the public failure separate from each attempt's
-// audit and the evidence required by the reset coordinator.
-func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError, channelID int) {
+// audit and the evidence required by the reset coordinator. The return
+// value allows a header-only session rejected before admission to try a signed channel.
+func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError, channelID int) bool {
 	admission := isNativeAdmissionFailure(err)
 	keepTerminal := isChannelCapacity429(p.TerminalError) || isClaudeCheckpointRejection(p.TerminalError) ||
 		(len(p.conversationChannels) != 0 && isClaudeConversationStoreUnavailable(p.TerminalError))
@@ -26,7 +27,7 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	_, pinned := c.Get("specific_channel_id")
 	if channelID <= 0 || types.IsSkipRetryError(err) || pinned || ShouldSkipRetryAfterChannelAffinityFailure(c) {
 		p.NonCapacityFailure = true
-		return
+		return false
 	}
 
 	// A committed response and a provider limit cannot authorize a reset.
@@ -45,9 +46,14 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	headerOnly := c.GetBool(claudeHeaderSessionContext)
 	enrolled := (uncommitted || CanRetryAfterClaudePrelude(c, err)) && c.Request != nil &&
 		claudeConversationSubjects.applies(c.Request.Method, p.RequestPath, channelID, headerOnly)
-	// Every retry of a signed turn must keep its checkpoint identity, even
-	// after an unrelated upstream failure such as exhausted provider credits.
-	if enrolled && len(p.conversationChannels) == 0 {
+	// An unenrolled first hop may discard the caller's explicit session ID.
+	retrySignedSession := uncommitted && headerOnly && !enrolled && claudeConversationSubjects != nil &&
+		c.Request != nil && c.Request.Method == http.MethodPost && p.RequestPath == "/v1/messages" &&
+		err != nil && err.StatusCode == http.StatusBadRequest && err.ToClaudeError().Type == "session_id_required" &&
+		len(c.Request.Header.Values(claudeSessionIDHeader)) == 1 &&
+		strings.TrimSpace(c.Request.Header.Get(claudeSessionIDHeader)) != ""
+	// Keep one signed checkpoint identity for this request's remaining hops.
+	if (enrolled || retrySignedSession) && len(p.conversationChannels) == 0 {
 		p.conversationChannels = slices.Collect(maps.Keys(claudeConversationSubjects.channels))
 		if headerOnly {
 			for id := range claudeConversationSubjects.headerSessionChannels {
@@ -58,8 +64,8 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 		}
 	}
 	storeOutage := enrolled && isClaudeConversationStoreUnavailable(err)
-	if !admission && !isChannelCapacity429(err) && !checkpointConflict && !storeOutage && !originBadGateway {
-		return
+	if !admission && !isChannelCapacity429(err) && !checkpointConflict && !storeOutage && !originBadGateway && !retrySignedSession {
+		return false
 	}
 	// Within this request, do not resend to a channel that just refused it.
 	if !slices.Contains(p.ExhaustedChannels, channelID) {
@@ -75,6 +81,7 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 		)
 		ClearCurrentChannelAffinityCache(c)
 	}
+	return retrySignedSession
 }
 
 func isChannelCapacity429(err *types.NewAPIError) bool {
