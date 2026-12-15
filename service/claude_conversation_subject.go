@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
 
 const claudeConversationSubjectHeader = "X-Sudorouter-Conversation-Subject"
@@ -24,10 +26,13 @@ const claudeConversationAccountingHeader = "X-Sudoapi-Accounting-Source"
 const claudeConversationAccountingModeHeader = "X-Sudoapi-Accounting-Mode"
 const claudeConversationAccountingMode = "sse-v1"
 const ClaudeCommittedReplyEvent = "sudoapi_committed_reply"
+const claudeSessionIDHeader = "X-Session-ID"
+const claudeHeaderSessionContext = "claude_header_session"
 
 type claudeConversationFederation struct {
-	key      []byte
-	channels map[int]bool
+	key                   []byte
+	channels              map[int]bool
+	headerSessionChannels map[int]bool
 }
 
 var claudeConversationSubjects *claudeConversationFederation
@@ -37,10 +42,11 @@ var claudeConversationSubjects *claudeConversationFederation
 func InitClaudeConversationFederation() error {
 	file := os.Getenv("SUDOAPI_CONVERSATION_ROUTER_KEY_FILE")
 	selected := os.Getenv("SUDOAPI_CONVERSATION_ROUTER_CHANNELS")
-	if file == "" && selected == "" {
+	headerSessions := os.Getenv("SUDOAPI_CONVERSATION_ROUTER_HEADER_CHANNELS")
+	if file == "" && selected == "" && headerSessions == "" {
 		return nil
 	}
-	if !filepath.IsAbs(file) || selected == "" {
+	if !filepath.IsAbs(file) || (selected == "" && headerSessions == "") {
 		return errors.New("conversation federation requires an absolute key file and a channel allowlist")
 	}
 	info, err := os.Lstat(file)
@@ -64,16 +70,31 @@ func InitClaudeConversationFederation() error {
 	if err != nil || len(key) != sha256.Size {
 		return errors.New("conversation federation key must contain 32 hex-encoded bytes")
 	}
+	channels, err := parseClaudeConversationChannels(selected)
+	if err != nil {
+		return err
+	}
+	headerChannels, err := parseClaudeConversationChannels(headerSessions)
+	if err != nil {
+		return err
+	}
+	claudeConversationSubjects = &claudeConversationFederation{key: key, channels: channels, headerSessionChannels: headerChannels}
+	return nil
+}
+
+func parseClaudeConversationChannels(raw string) (map[int]bool, error) {
+	if raw == "" {
+		return nil, nil
+	}
 	channels := make(map[int]bool)
-	for _, entry := range strings.Split(selected, ",") {
+	for _, entry := range strings.Split(raw, ",") {
 		id, err := strconv.Atoi(strings.TrimSpace(entry))
 		if err != nil || id <= 0 {
-			return errors.New("conversation federation requires positive channel IDs")
+			return nil, errors.New("conversation federation requires positive channel IDs")
 		}
 		channels[id] = true
 	}
-	claudeConversationSubjects = &claudeConversationFederation{key: key, channels: channels}
-	return nil
+	return channels, nil
 }
 
 func (s *claudeConversationFederation) signature(value string) string {
@@ -82,21 +103,25 @@ func (s *claudeConversationFederation) signature(value string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func StampClaudeConversationSubject(req *http.Request, caller http.Header, channelID, userID int) error {
-	return claudeConversationSubjects.stamp(req, caller, channelID, userID, time.Now())
+func StampClaudeConversationSubject(c *gin.Context, req *http.Request, channelID, userID int, headerOnly bool) error {
+	caller := c.Request.Header
+	c.Set(claudeHeaderSessionContext, headerOnly && len(caller.Values(claudeSessionIDHeader)) != 0)
+	return claudeConversationSubjects.stamp(req, caller, channelID, userID, headerOnly, time.Now())
 }
 
-func (s *claudeConversationFederation) applies(method, path string, channelID int) bool {
-	return s != nil && s.channels[channelID] && method == http.MethodPost && strings.HasSuffix(path, "/v1/messages")
+func (s *claudeConversationFederation) applies(method, path string, channelID int, headerOnly bool) bool {
+	return s != nil && (s.channels[channelID] || headerOnly && s.headerSessionChannels[channelID]) &&
+		method == http.MethodPost && strings.HasSuffix(path, "/v1/messages")
 }
 
-func (s *claudeConversationFederation) stamp(req *http.Request, caller http.Header, channelID, userID int, now time.Time) error {
+func (s *claudeConversationFederation) stamp(req *http.Request, caller http.Header, channelID, userID int, headerOnly bool, now time.Time) error {
 	// Request passthrough and overrides cannot supply the router's reserved assertion.
 	req.Header.Del(claudeConversationSubjectHeader)
 	req.Header.Del(claudeConversationParentHeader)
 	req.Header.Del(claudeSessionAffinityHeader)
 	req.Header.Del(claudeConversationAccountingModeHeader)
-	if !s.applies(req.Method, req.URL.Path, channelID) {
+	ids := caller.Values(claudeSessionIDHeader)
+	if !s.applies(req.Method, req.URL.Path, channelID, headerOnly && len(ids) != 0) {
 		return nil
 	}
 	if req.URL.Scheme != "https" || userID <= 0 {
@@ -119,8 +144,8 @@ func (s *claudeConversationFederation) stamp(req *http.Request, caller http.Head
 	hop := sha256.Sum256([]byte(credential))
 	// Keep an explicit caller ID across enrolled channel retries. sudoapi
 	// validates its cardinality and checks it against body metadata.
-	if ids := caller.Values("X-Session-ID"); len(ids) != 0 {
-		req.Header[http.CanonicalHeaderKey("X-Session-ID")] = slices.Clone(ids)
+	if len(ids) != 0 {
+		req.Header[http.CanonicalHeaderKey(claudeSessionIDHeader)] = slices.Clone(ids)
 	}
 	// An affinity hint already identifies the calling session's parent. Pass
 	// only its session ID to the enrolled gateway; the hint grants no access.

@@ -42,12 +42,20 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	// on one channel. Leave the caller's retry policy and reset eligibility intact.
 	originBadGateway := uncommitted && p.RequestPath == "/v1/messages" && err != nil &&
 		err.StatusCode == http.StatusBadGateway && err.GetErrorCode() == types.ErrorCodeBadResponseStatusCode
+	headerOnly := c.GetBool(claudeHeaderSessionContext)
 	enrolled := (uncommitted || CanRetryAfterClaudePrelude(c, err)) && c.Request != nil &&
-		claudeConversationSubjects.applies(c.Request.Method, p.RequestPath, channelID)
+		claudeConversationSubjects.applies(c.Request.Method, p.RequestPath, channelID, headerOnly)
 	// Every retry of a signed turn must keep its checkpoint identity, even
 	// after an unrelated upstream failure such as exhausted provider credits.
 	if enrolled && len(p.conversationChannels) == 0 {
 		p.conversationChannels = slices.Collect(maps.Keys(claudeConversationSubjects.channels))
+		if headerOnly {
+			for id := range claudeConversationSubjects.headerSessionChannels {
+				if !claudeConversationSubjects.channels[id] {
+					p.conversationChannels = append(p.conversationChannels, id)
+				}
+			}
+		}
 	}
 	storeOutage := enrolled && isClaudeConversationStoreUnavailable(err)
 	if !admission && !isChannelCapacity429(err) && !checkpointConflict && !storeOutage && !originBadGateway {
