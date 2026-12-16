@@ -20,6 +20,7 @@ import (
 func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError, channelID int) bool {
 	admission := isNativeAdmissionFailure(err)
 	keepTerminal := isChannelCapacity429(p.TerminalError) || isClaudeCheckpointRejection(p.TerminalError) ||
+		isClaudeCheckpointsDisabled(c, p.TerminalError) ||
 		(len(p.conversationChannels) != 0 && isClaudeConversationStoreUnavailable(p.TerminalError))
 	if !admission || !keepTerminal || types.IsSkipRetryError(err) {
 		p.TerminalError = err
@@ -66,7 +67,9 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 		}
 	}
 	storeOutage := enrolled && isClaudeConversationStoreUnavailable(err)
-	if !admission && !isChannelCapacity429(err) && !checkpointConflict && !storeOutage && !originBadGateway && !retrySignedSession {
+	checkpointUnavailable := (uncommitted || common.HasOnlySSEPrelude(c)) && isClaudeCheckpointsDisabled(c, err)
+	if !admission && !isChannelCapacity429(err) && !checkpointConflict && !storeOutage &&
+		!checkpointUnavailable && !originBadGateway && !retrySignedSession {
 		return false
 	}
 	// Within this request, do not resend to a channel that just refused it.
@@ -101,7 +104,7 @@ func isChannelCapacity429(err *types.NewAPIError) bool {
 // CanRetryAfterClaudePrelude permits an explicit capacity rejection within the
 // existing SSE response. The caller still applies ordinary retry policy.
 func CanRetryAfterClaudePrelude(c *gin.Context, err *types.NewAPIError) bool {
-	return common.HasOnlySSEPrelude(c) && (isChannelCapacity429(err) || isNativeAdmissionFailure(err))
+	return common.HasOnlySSEPrelude(c) && (isChannelCapacity429(err) || isNativeAdmissionFailure(err) || isClaudeCheckpointsDisabled(c, err))
 }
 
 func isClaudeCheckpointRejection(err *types.NewAPIError) bool {
@@ -118,6 +121,12 @@ func isClaudeCheckpointRejection(err *types.NewAPIError) bool {
 
 func isClaudeConversationStoreUnavailable(err *types.NewAPIError) bool {
 	return err != nil && err.StatusCode == http.StatusServiceUnavailable && err.ToClaudeError().Type == "conversation_store_unavailable"
+}
+
+func isClaudeCheckpointsDisabled(c *gin.Context, err *types.NewAPIError) bool {
+	return err != nil && err.StatusCode == http.StatusServiceUnavailable && c.Request != nil &&
+		c.Request.Method == http.MethodPost && c.Request.URL.Path == "/v1/messages" &&
+		err.ToClaudeError().Type == "checkpoints_disabled"
 }
 
 func isNativeAdmissionFailure(err *types.NewAPIError) bool {

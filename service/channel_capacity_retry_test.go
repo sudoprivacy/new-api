@@ -227,6 +227,8 @@ func TestConversationRetryStaysOnEnrolledGroupMembers(t *testing.T) {
 		prelude             bool
 	}{
 		{"store outage", "conversation_store_unavailable", "The SDK conversation store is temporarily unavailable", 503, true, false},
+		{"worker checkpoints unavailable", "checkpoints_disabled", "This worker cannot store conversation checkpoints.", 503, true, false},
+		{"worker checkpoints unavailable after progress", "checkpoints_disabled", "This worker cannot store conversation checkpoints.", 503, true, true},
 		{"capacity", "no_available_accounts", "No available accounts", 503, true, false},
 		{"rate limit", "upstream_rate_limit", "Rate limited", 429, true, false},
 		{"capacity after progress", "no_available_accounts", "No available accounts", 503, true, true},
@@ -339,6 +341,70 @@ func TestConversationStoreOutageHonorsRetryBoundaries(t *testing.T) {
 			assert.Empty(t, p.ExhaustedChannels)
 			assert.Empty(t, p.coordinatedBindings)
 			assert.True(t, p.NonCapacityFailure)
+		})
+	}
+}
+
+func TestCheckpointUnavailableBeforeReplyOnOrdinaryMessagesChannel(t *testing.T) {
+	previous := claudeConversationSubjects
+	claudeConversationSubjects = nil
+	t.Cleanup(func() { claudeConversationSubjects = previous })
+	for _, tc := range []struct {
+		name, path, method, output string
+		status                     int
+		pinned, skipRetry          bool
+		want                       bool
+	}{
+		{name: "HTTP rejection", want: true},
+		{name: "only SSE transport prelude", output: "prelude", want: true},
+		{name: "assistant output", output: "output"},
+		{name: "pinned channel", pinned: true},
+		{name: "explicit no retry", skipRetry: true},
+		{name: "different path", path: "/v1/chat/completions"},
+		{name: "different method", method: http.MethodGet},
+		{name: "different status", status: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.path == "" {
+				tc.path = "/v1/messages"
+			}
+			if tc.method == "" {
+				tc.method = http.MethodPost
+			}
+			if tc.status == 0 {
+				tc.status = http.StatusServiceUnavailable
+			}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(tc.method, tc.path, nil)
+			if tc.pinned {
+				c.Set("specific_channel_id", 431)
+			}
+			switch tc.output {
+			case "prelude":
+				common.TrackSSEPrelude(c)
+				c.Header("Content-Type", "text/event-stream")
+				require.NoError(t, common.WriteSSEPrelude(c, ": PING\n\n"))
+			case "output":
+				_, err := c.Writer.WriteString("assistant output")
+				require.NoError(t, err)
+			}
+			outage := types.WithClaudeError(types.ClaudeError{Type: "checkpoints_disabled"}, tc.status)
+			if tc.skipRetry {
+				outage = types.WithClaudeError(types.ClaudeError{Type: "checkpoints_disabled"}, tc.status, types.ErrOptionWithSkipRetry())
+			}
+			p := &RetryParam{Ctx: c, RequestPath: tc.path}
+			p.RecordChannelFailure(c, outage, 431)
+			assert.Equal(t, tc.want, len(p.ExhaustedChannels) == 1)
+			assert.Empty(t, p.conversationChannels)
+			assert.Empty(t, p.coordinatedBindings)
+			assert.True(t, p.NonCapacityFailure)
+			if tc.want {
+				empty := types.WithClaudeError(types.ClaudeError{
+					Type: "no_available_accounts", Message: "No available accounts",
+				}, http.StatusServiceUnavailable)
+				p.RecordChannelFailure(c, empty, 432)
+				assert.Same(t, outage, p.TerminalError)
+			}
 		})
 	}
 }
