@@ -49,9 +49,11 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	// An unenrolled first hop may discard the caller's explicit session ID.
 	retrySignedSession := uncommitted && headerOnly && !enrolled && claudeConversationSubjects != nil &&
 		c.Request != nil && c.Request.Method == http.MethodPost && p.RequestPath == "/v1/messages" &&
-		err != nil && err.StatusCode == http.StatusBadRequest && err.ToClaudeError().Type == "session_id_required" &&
-		len(c.Request.Header.Values(claudeSessionIDHeader)) == 1 &&
-		strings.TrimSpace(c.Request.Header.Get(claudeSessionIDHeader)) != ""
+		err != nil && err.StatusCode == http.StatusBadRequest && err.ToClaudeError().Type == "session_id_required"
+	if retrySignedSession {
+		ids := claudeCallerSessionIDs(c.Request.Header)
+		retrySignedSession = len(ids) == 1 && strings.TrimSpace(ids[0]) != ""
+	}
 	// Keep one signed checkpoint identity for this request's remaining hops.
 	if (enrolled || retrySignedSession) && len(p.conversationChannels) == 0 {
 		p.conversationChannels = slices.Collect(maps.Keys(claudeConversationSubjects.channels))

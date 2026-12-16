@@ -506,9 +506,8 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	// has to carry the correlation id that lets a channel's own billing be lined
 	// up with ours. See service.StampCorrelationId.
 	service.StampCorrelationId(c, req)
-	claudeRequest, isClaude := info.Request.(*dto.ClaudeRequest)
-	headerOnly := isClaude && claudeRequest != nil && len(claudeRequest.Metadata) == 0
-	if err := service.StampClaudeConversationSubject(c, req, info.GetChannelID(), info.UserId, headerOnly); err != nil {
+	claudeRequest, _ := info.Request.(*dto.ClaudeRequest)
+	if err := service.StampClaudeConversationSubject(c, req, info.GetChannelID(), info.UserId, claudeRequest); err != nil {
 		return nil, err
 	}
 	client, err := service.GetHttpClientWithProxySettings(info.ChannelSetting.Proxy, info.ChannelSetting)

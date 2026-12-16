@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
 )
 
@@ -103,9 +104,10 @@ func (s *claudeConversationFederation) signature(value string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func StampClaudeConversationSubject(c *gin.Context, req *http.Request, channelID, userID int, headerOnly bool) error {
+func StampClaudeConversationSubject(c *gin.Context, req *http.Request, channelID, userID int, claude *dto.ClaudeRequest) error {
 	caller := c.Request.Header
-	c.Set(claudeHeaderSessionContext, headerOnly && len(caller.Values(claudeSessionIDHeader)) != 0)
+	headerOnly := claude != nil && len(claudeCallerSessionIDs(caller)) != 0 && !hasClaudeConversationMetadata(claude.Metadata)
+	c.Set(claudeHeaderSessionContext, headerOnly)
 	return claudeConversationSubjects.stamp(req, caller, channelID, userID, headerOnly, time.Now())
 }
 
@@ -120,7 +122,7 @@ func (s *claudeConversationFederation) stamp(req *http.Request, caller http.Head
 	req.Header.Del(claudeConversationParentHeader)
 	req.Header.Del(claudeSessionAffinityHeader)
 	req.Header.Del(claudeConversationAccountingModeHeader)
-	ids := caller.Values(claudeSessionIDHeader)
+	ids := claudeCallerSessionIDs(caller)
 	if !s.applies(req.Method, req.URL.Path, channelID, headerOnly && len(ids) != 0) {
 		return nil
 	}

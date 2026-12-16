@@ -5,8 +5,10 @@ package service
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -20,19 +22,32 @@ func TestMissingClaudeSessionHeaderFailsOverToSignedRoutes(t *testing.T) {
 		name          string
 		channel       int
 		header        []string
+		openCode      []string
+		child         string
 		errorType     string
-		metadata      bool
+		metadata      string
 		pinned        bool
 		written       bool
 		noFederation  bool
 		allowFallback bool
+		forwarded     []string
 	}{
 		{name: "first hop lost the caller header", header: []string{"session-1"}, allowFallback: true},
+		{name: "empty metadata preserves caller header", metadata: `{}`, header: []string{"session-1"}, allowFallback: true},
+		{name: "null metadata preserves caller header", metadata: `null`, header: []string{"session-1"}, allowFallback: true},
+		{name: "OpenCode affinity alias survives first hop", openCode: []string{"session-1"}, child: "child-1", metadata: `{"user_id":"proxy-user"}`, allowFallback: true},
+		{name: "enrolled alternate keeps OpenCode affinity", channel: 42, openCode: []string{"session-1"}, child: "child-1", forwarded: []string{"session-1"}},
+		{name: "explicit header takes precedence over aliases", channel: 42, header: []string{"session-1"}, openCode: []string{"session-2"}, child: "child-1", forwarded: []string{"session-1"}},
+		{name: "child header alone cannot name affinity", channel: 42, child: "child-1"},
 		{name: "no caller session", header: nil},
 		{name: "ambiguous caller session", header: []string{"s1", "s2"}},
+		{name: "ambiguous alternate session", openCode: []string{"s1", "s2"}},
 		{name: "empty session", header: []string{" "}},
-		{name: "existing Claude metadata", header: []string{"session-1"}, metadata: true},
-		{name: "already signed", channel: 42, header: []string{"session-1"}},
+		{name: "existing Claude metadata", header: []string{"session-1"}, metadata: `{"user_id":"{\"device_id\":\"fixture\",\"session_id\":\"session-2\"}"}`},
+		{name: "legacy metadata remains in the original cohort", header: []string{"session-1"}, metadata: `{"user_id":"user_` + strings.Repeat("a", 64) + `_account__session_17359b35-cccc-4444-bbbb-161616161616"}`},
+		{name: "UUID metadata remains in the original cohort", header: []string{"session-1"}, metadata: `{"user_id":"17359b35-cccc-4444-bbbb-161616161616"}`},
+		{name: "signed channel preserves metadata and explicit conflict", channel: 41, header: []string{"session-1"}, metadata: `{"user_id":"17359b35-cccc-4444-bbbb-161616161616"}`, forwarded: []string{"session-1"}},
+		{name: "already signed", channel: 42, header: []string{"session-1"}, forwarded: []string{"session-1"}},
 		{name: "pinned request", header: []string{"session-1"}, pinned: true},
 		{name: "committed response", header: []string{"session-1"}, written: true},
 		{name: "unrelated invalid request", header: []string{"session-1"}, errorType: "invalid_request_error"},
@@ -54,6 +69,12 @@ func TestMissingClaudeSessionHeaderFailsOverToSignedRoutes(t *testing.T) {
 			for _, value := range tc.header {
 				c.Request.Header.Add(claudeSessionIDHeader, value)
 			}
+			for _, value := range tc.openCode {
+				c.Request.Header.Add("X-OpenCode-Session", value)
+			}
+			if tc.child != "" {
+				c.Request.Header.Set("X-OpenCode-Session-ID", tc.child)
+			}
 			if tc.pinned {
 				c.Set("specific_channel_id", channel)
 			}
@@ -62,7 +83,8 @@ func TestMissingClaudeSessionHeaderFailsOverToSignedRoutes(t *testing.T) {
 			}
 			hop := httptest.NewRequest(http.MethodPost, "https://example.invalid/v1/messages", nil)
 			hop.Header.Set("x-api-key", "fixture")
-			require.NoError(t, StampClaudeConversationSubject(c, hop, channel, 19, !tc.metadata))
+			require.NoError(t, StampClaudeConversationSubject(c, hop, channel, 19, &dto.ClaudeRequest{Metadata: []byte(tc.metadata)}))
+			assert.Equal(t, tc.forwarded, hop.Header.Values(claudeSessionIDHeader))
 			errorType := tc.errorType
 			if errorType == "" {
 				errorType = "session_id_required"
