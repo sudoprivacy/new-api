@@ -23,6 +23,8 @@ type OpenAIModels struct {
 	ImageMaxBytes        int   `json:"image_max_bytes,omitempty"`
 	ImageMaxDimension    int   `json:"image_max_dimension,omitempty"`
 	ToolCallingSupported *bool `json:"tool_calling_supported,omitempty"`
+
+	AnthropicThinkingMode string `json:"anthropic_thinking_mode,omitempty"`
 }
 
 type AnthropicModel struct {
@@ -44,6 +46,7 @@ type AnthropicModel struct {
 	ImageMaxBytes          int                  `json:"image_max_bytes,omitempty"`
 	ImageMaxDimension      int                  `json:"image_max_dimension,omitempty"`
 	ToolCallingSupported   *bool                `json:"tool_calling_supported,omitempty"`
+	AnthropicThinkingMode  string               `json:"anthropic_thinking_mode,omitempty"`
 }
 
 // NewAnthropicModel projects an enriched OpenAIModels onto the Anthropic shape.
@@ -66,6 +69,7 @@ func NewAnthropicModel(m OpenAIModels, createdAt string) AnthropicModel {
 		ImageMaxBytes:          m.ImageMaxBytes,
 		ImageMaxDimension:      m.ImageMaxDimension,
 		ToolCallingSupported:   m.ToolCallingSupported,
+		AnthropicThinkingMode:  m.AnthropicThinkingMode,
 	}
 }
 

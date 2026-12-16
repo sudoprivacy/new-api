@@ -47,6 +47,7 @@ const (
 
 var (
 	UserSessionActiveLimit           = DefaultUserSessionActiveLimit
+	UserSessionIdleTimeoutSeconds    int64 // Zero preserves the absolute expiry only.
 	UserSessionIssuanceLimit         = DefaultUserSessionIssuanceLimit
 	UserSessionIssuanceWindowSeconds = int64(DefaultUserSessionIssuanceWindowSeconds)
 	UserSessionRevokedRetentionDays  = DefaultUserSessionRevokedRetentionDays

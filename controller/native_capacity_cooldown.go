@@ -23,6 +23,7 @@ func channelWithNativeCapacity(c *gin.Context, info *relaycommon.RelayInfo, p *s
 	if err != nil {
 		return nil, nil, err
 	}
+	preludeRetry := service.CanRetryAfterClaudePrelude(c, info.LastError)
 	skipped := slices.Clone(p.ExhaustedChannels)
 	for {
 		attempt, allowed := service.BeginNativeCapacityAttempt(c, p.ModelName)
@@ -31,7 +32,8 @@ func channelWithNativeCapacity(c *gin.Context, info *relaycommon.RelayInfo, p *s
 		}
 		p.NonCapacityFailure = true // Cached evidence cannot authorize spending a reset.
 		_, pinned := c.Get("specific_channel_id")
-		if pinned || service.ShouldSkipRetryAfterChannelAffinityFailure(c) || c.Writer.Written() {
+		if pinned || service.ShouldSkipRetryAfterChannelAffinityFailure(c) ||
+			(c.Writer.Written() && !preludeRetry) {
 			break
 		}
 		skipped = append(skipped, channel.Id)
@@ -42,7 +44,7 @@ func channelWithNativeCapacity(c *gin.Context, info *relaycommon.RelayInfo, p *s
 		if group == "" {
 			break
 		}
-		next, pickErr := model.GetRandomSatisfiedChannel(group, p.ModelName, 0, p.RequestPath, skipped...)
+		next, pickErr := p.PickChannel(group, 0, skipped)
 		if pickErr != nil || next == nil || slices.Contains(skipped, next.Id) {
 			break
 		}
@@ -50,6 +52,9 @@ func channelWithNativeCapacity(c *gin.Context, info *relaycommon.RelayInfo, p *s
 			return nil, nil, wireErr
 		}
 		channel = next
+	}
+	if preludeRetry {
+		return nil, nil, info.LastError
 	}
 	return nil, nil, types.WithClaudeError(types.ClaudeError{Type: "native_capacity_cooldown", Message: "No channel with available capacity in the selected group."}, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 }

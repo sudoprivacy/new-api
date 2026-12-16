@@ -8,24 +8,40 @@ import (
 	"gorm.io/gorm"
 )
 
+// ChannelCandidates narrows an existing group/model selection for one request.
+type ChannelCandidates struct {
+	Only     []int
+	Excluded []int
+}
+
+func (scope ChannelCandidates) narrowed() bool {
+	return len(scope.Only) != 0 || len(scope.Excluded) != 0
+}
+
 // Keep the cached candidate slice immutable; it is shared by concurrent requests.
-func excludeExhaustedChannels(channels, exhausted []int) []int {
-	if len(exhausted) == 0 {
+func (scope ChannelCandidates) filter(channels []int) []int {
+	if !scope.narrowed() {
 		return channels
 	}
 	remaining := make([]int, 0, len(channels))
 	for _, id := range channels {
-		if !slices.Contains(exhausted, id) {
+		if len(scope.Only) != 0 && !slices.Contains(scope.Only, id) {
+			continue
+		}
+		if !slices.Contains(scope.Excluded, id) {
 			remaining = append(remaining, id)
 		}
 	}
 	return remaining
 }
 
-func capacityRetryChannelQuery(group, model string, exhausted []int) *gorm.DB {
-	maxPriority := DB.Model(&Ability{}).Select("MAX(priority)").
-		Where(commonGroupCol+" = ? AND model = ? AND enabled = ?", group, model, true).
-		Where("channel_id NOT IN ?", exhausted)
-	return DB.Where(commonGroupCol+" = ? AND model = ? AND enabled = ?", group, model, true).
-		Where("channel_id NOT IN ?", exhausted).Where("priority = (?)", maxPriority)
+func (scope ChannelCandidates) eligibleQuery(group, model string) *gorm.DB {
+	query := DB.Model(&Ability{}).Where(map[string]any{"group": group, "model": model, "enabled": true})
+	if len(scope.Only) != 0 {
+		query = query.Where("channel_id IN ?", scope.Only)
+	}
+	if len(scope.Excluded) != 0 {
+		query = query.Where("channel_id NOT IN ?", scope.Excluded)
+	}
+	return query
 }

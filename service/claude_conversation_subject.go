@@ -1,0 +1,195 @@
+package service
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/gin-gonic/gin"
+)
+
+const claudeConversationSubjectHeader = "X-Sudorouter-Conversation-Subject"
+const claudeConversationParentHeader = "X-Sudorouter-Conversation-Parent"
+const claudeSessionAffinityHeader = "X-Sudorouter-Session-Affinity"
+const claudeConversationAccountingHeader = "X-Sudoapi-Accounting-Source"
+const claudeConversationAccountingModeHeader = "X-Sudoapi-Accounting-Mode"
+const claudeConversationAccountingMode = "sse-v1"
+const ClaudeCommittedReplyEvent = "sudoapi_committed_reply"
+const claudeSessionIDHeader = "X-Session-ID"
+const claudeHeaderSessionContext = "claude_header_session"
+
+type claudeConversationFederation struct {
+	key                   []byte
+	channels              map[int]bool
+	headerSessionChannels map[int]bool
+}
+
+var claudeConversationSubjects *claudeConversationFederation
+
+// InitClaudeConversationFederation is called once during startup. The keys
+// stay at the router and at the enrolled sudoapi gateways.
+func InitClaudeConversationFederation() error {
+	file := os.Getenv("SUDOAPI_CONVERSATION_ROUTER_KEY_FILE")
+	selected := os.Getenv("SUDOAPI_CONVERSATION_ROUTER_CHANNELS")
+	headerSessions := os.Getenv("SUDOAPI_CONVERSATION_ROUTER_HEADER_CHANNELS")
+	if file == "" && selected == "" && headerSessions == "" {
+		return nil
+	}
+	if !filepath.IsAbs(file) || (selected == "" && headerSessions == "") {
+		return errors.New("conversation federation requires an absolute key file and a channel allowlist")
+	}
+	info, err := os.Lstat(file)
+	if err != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
+		return errors.New("conversation federation key must be an owner-private regular file")
+	}
+	open, err := os.Open(file)
+	if err != nil {
+		return errors.New("conversation federation key is unavailable")
+	}
+	defer open.Close()
+	opened, err := open.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return errors.New("conversation federation key changed during startup")
+	}
+	raw, err := io.ReadAll(io.LimitReader(open, 67))
+	if err != nil || len(raw) > 66 {
+		return errors.New("conversation federation key is unavailable")
+	}
+	key, err := hex.DecodeString(strings.TrimSpace(string(raw)))
+	if err != nil || len(key) != sha256.Size {
+		return errors.New("conversation federation key must contain 32 hex-encoded bytes")
+	}
+	channels, err := parseClaudeConversationChannels(selected)
+	if err != nil {
+		return err
+	}
+	headerChannels, err := parseClaudeConversationChannels(headerSessions)
+	if err != nil {
+		return err
+	}
+	claudeConversationSubjects = &claudeConversationFederation{key: key, channels: channels, headerSessionChannels: headerChannels}
+	return nil
+}
+
+func parseClaudeConversationChannels(raw string) (map[int]bool, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	channels := make(map[int]bool)
+	for _, entry := range strings.Split(raw, ",") {
+		id, err := strconv.Atoi(strings.TrimSpace(entry))
+		if err != nil || id <= 0 {
+			return nil, errors.New("conversation federation requires positive channel IDs")
+		}
+		channels[id] = true
+	}
+	return channels, nil
+}
+
+func (s *claudeConversationFederation) signature(value string) string {
+	mac := hmac.New(sha256.New, s.key)
+	_, _ = mac.Write([]byte(value))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func StampClaudeConversationSubject(c *gin.Context, req *http.Request, channelID, userID int, claude *dto.ClaudeRequest) error {
+	caller := c.Request.Header
+	headerOnly := claude != nil && len(claudeCallerSessionIDs(caller)) != 0 && !hasClaudeConversationMetadata(claude.Metadata)
+	c.Set(claudeHeaderSessionContext, headerOnly)
+	return claudeConversationSubjects.stamp(req, caller, channelID, userID, headerOnly, time.Now())
+}
+
+func (s *claudeConversationFederation) applies(method, path string, channelID int, headerOnly bool) bool {
+	return s != nil && (s.channels[channelID] || headerOnly && s.headerSessionChannels[channelID]) &&
+		method == http.MethodPost && strings.HasSuffix(path, "/v1/messages")
+}
+
+func (s *claudeConversationFederation) stamp(req *http.Request, caller http.Header, channelID, userID int, headerOnly bool, now time.Time) error {
+	// Request passthrough and overrides cannot supply the router's reserved assertion.
+	req.Header.Del(claudeConversationSubjectHeader)
+	req.Header.Del(claudeConversationParentHeader)
+	req.Header.Del(claudeSessionAffinityHeader)
+	req.Header.Del(claudeConversationAccountingModeHeader)
+	ids := claudeCallerSessionIDs(caller)
+	if !s.applies(req.Method, req.URL.Path, channelID, headerOnly && len(ids) != 0) {
+		return nil
+	}
+	if req.URL.Scheme != "https" || userID <= 0 {
+		return errors.New("conversation federation requires HTTPS and an authenticated caller")
+	}
+	credential := ""
+	if scheme, value, ok := strings.Cut(req.Header.Get("Authorization"), " "); ok && strings.EqualFold(scheme, "Bearer") {
+		credential = strings.TrimSpace(value)
+	}
+	if credential == "" {
+		credential = req.Header.Get("X-Api-Key")
+	}
+	if credential == "" {
+		return errors.New("conversation federation requires an upstream API key")
+	}
+	// A different account or upstream key can serve the next turn. The scoped
+	// subject is independent of channel; each signed assertion binds its hop.
+	subject := s.signature("owner\x00" + strconv.Itoa(userID))
+	assertion := "v1." + subject + "." + strconv.FormatInt(now.Add(time.Minute).Unix(), 10)
+	hop := sha256.Sum256([]byte(credential))
+	// Keep an explicit caller ID across enrolled channel retries. sudoapi
+	// validates its cardinality and checks it against body metadata.
+	if len(ids) != 0 {
+		req.Header[http.CanonicalHeaderKey(claudeSessionIDHeader)] = slices.Clone(ids)
+	}
+	// An affinity hint already identifies the calling session's parent. Pass
+	// only its session ID to the enrolled gateway; the hint grants no access.
+	if parent := claudeParentSession(caller); parent != "" {
+		req.Header.Set(claudeConversationParentHeader, parent)
+	}
+	req.Header.Set(claudeConversationSubjectHeader, assertion+"."+s.signature(assertion+"."+hex.EncodeToString(hop[:])))
+	req.Header.Set(claudeConversationAccountingModeHeader, claudeConversationAccountingMode)
+	return nil
+}
+
+func claudeParentSession(caller http.Header) string {
+	values := caller.Values(claudeSessionAffinityHeader)
+	if len(values) != 1 || len(values[0]) > 1024 {
+		return ""
+	}
+	var metadata struct {
+		Session string `json:"session_id"`
+	}
+	if json.Unmarshal([]byte(values[0]), &metadata) != nil || len(metadata.Session) > 256 ||
+		strings.IndexFunc(metadata.Session, func(r rune) bool { return r < 0x21 || r > 0x7e }) >= 0 {
+		return ""
+	}
+	return metadata.Session
+}
+
+// TakeClaudeCommittedReply consumes a private disposition on an authenticated
+// outgoing conversation hop, before the relay forwards any response headers.
+func TakeClaudeCommittedReply(resp *http.Response) bool {
+	if resp == nil {
+		return false
+	}
+	values := resp.Header.Values(claudeConversationAccountingHeader)
+	resp.Header.Del(claudeConversationAccountingHeader)
+	return len(values) == 1 && values[0] == "committed_reply" && isAuthenticatedClaudeReply(resp)
+}
+
+func AcceptsClaudeCommittedReplyEvent(resp *http.Response) bool {
+	return isAuthenticatedClaudeReply(resp) && resp.Request.Header.Get(claudeConversationAccountingModeHeader) == claudeConversationAccountingMode
+}
+
+func isAuthenticatedClaudeReply(resp *http.Response) bool {
+	return resp != nil && resp.StatusCode == http.StatusOK && resp.Request != nil && resp.Request.URL != nil &&
+		resp.Request.URL.Scheme == "https" && resp.Request.Header.Get(claudeConversationSubjectHeader) != ""
+}

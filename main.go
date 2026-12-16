@@ -294,6 +294,9 @@ func InitResources() error {
 
 	// 加载环境变量
 	common.InitEnv()
+	if err := service.InitClaudeConversationFederation(); err != nil {
+		return err
+	}
 
 	logger.SetupLogger()
 

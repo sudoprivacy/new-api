@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -1174,4 +1175,48 @@ func TestAppendToolSurchargeLogInfoWritesOnlyStructuredFields(t *testing.T) {
 	assert.NotContains(t, other, "file_search")
 	assert.NotContains(t, other, "image_generation_call")
 	assert.NotContains(t, other, "image_generation_call_price")
+}
+
+func TestCommittedReplySettlementRefundsReservationWithoutPricingTools(t *testing.T) {
+	truncate(t)
+	const userID, tokenID, originalQuota, reservation = 501, 601, 1000, 100
+	const tokenKey = "test-replay-settlement-token"
+	seedUser(t, userID, originalQuota)
+	seedToken(t, tokenID, userID, tokenKey, originalQuota)
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+	info := makeRelayInfo(`tier("minimum", 100 + p)`, 1, 1, 0)
+	info.UserId, info.TokenId, info.TokenKey = userID, tokenID, tokenKey
+	info.OriginModelName = "claude-example"
+	info.ChannelMeta = &relaycommon.ChannelMeta{}
+	info.UserSetting.BillingPreference = "wallet_only"
+	info.PriceData.UsePrice = true
+	info.PriceData.ModelPrice = 1
+	info.PriceData.GroupRatioInfo.GroupRatio = 1
+	info.ResponsesUsageInfo = &relaycommon.ResponsesUsageInfo{BuiltInTools: map[string]*relaycommon.BuildInToolInfo{
+		dto.BuildInToolWebSearchPreview: {CallCount: 1},
+	}}
+	require.Nil(t, PreConsumeBilling(c, reservation, info))
+	require.Equal(t, reservation, info.Billing.GetPreConsumedQuota())
+	chargedBalance, err := model.GetUserQuota(userID, false)
+	require.NoError(t, err)
+	require.Equal(t, originalQuota-reservation, chargedBalance)
+
+	PostTextConsumeQuota(c, info, &dto.Usage{CommittedReply: true, UsageSemantic: dto.BillingUsageSemanticAnthropic}, nil)
+
+	wallet, err := model.GetUserQuota(userID, false)
+	require.NoError(t, err)
+	require.Equal(t, originalQuota, wallet)
+	token, err := model.GetTokenById(tokenID)
+	require.NoError(t, err)
+	require.Equal(t, originalQuota, token.RemainQuota)
+	require.Zero(t, token.UsedQuota)
+	var log model.Log
+	require.NoError(t, model.LOG_DB.Where("user_id = ? AND type = ?", userID, model.LogTypeConsume).First(&log).Error)
+	require.Zero(t, log.Quota)
+	require.Zero(t, log.PromptTokens)
+	require.Zero(t, log.CompletionTokens)
+	require.Contains(t, log.Other, `"usage_billing_path":"committed_reply"`)
+	require.NotContains(t, log.Other, "tool_surcharge")
 }

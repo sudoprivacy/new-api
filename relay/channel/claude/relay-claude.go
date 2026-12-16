@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -87,16 +88,22 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 
 func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string) *types.NewAPIError {
 	var frame dto.ClaudeResponse
+	if err := decodeClaudeStreamFrame(data, &frame); err != nil {
+		return err
+	}
 	return handleStreamFrame(c, info, claudeInfo, data, &frame)
 }
 
-// sudoapi: Decode once for forwarding, delivery state and accounting.
-func handleStreamFrame(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string, frame *dto.ClaudeResponse) *types.NewAPIError {
-	err := common.UnmarshalJsonStr(data, frame)
-	if err != nil {
+func decodeClaudeStreamFrame(data string, frame *dto.ClaudeResponse) *types.NewAPIError {
+	if err := common.UnmarshalJsonStr(data, frame); err != nil {
 		common.SysLog("error unmarshalling stream response: " + err.Error())
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
+	return nil
+}
+
+// sudoapi: Use the decoded event for both forwarding and accounting.
+func handleStreamFrame(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string, frame *dto.ClaudeResponse) *types.NewAPIError {
 	if failure := claudeResponseError(frame, nil); failure != nil {
 		return failure
 	}
@@ -132,8 +139,7 @@ func handleStreamFrame(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *
 
 		countClaudeStreamBillableTools(c, info, frame)
 
-		err = helper.ObjectData(c, response)
-		if err != nil {
+		if err := helper.ObjectData(c, response); err != nil {
 			logger.LogError(c, "send_stream_response_failed: "+err.Error())
 		}
 	}
@@ -185,12 +191,26 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		Created:      common.GetTimestamp(),
 		Model:        info.UpstreamModelName,
 		ResponseText: strings.Builder{},
-		Usage:        &dto.Usage{},
+		Usage:        &dto.Usage{CommittedReply: service.TakeClaudeCommittedReply(resp)},
 	}
 	var err *types.NewAPIError
 	var messageStarted, messageStopped, inputReported, outputReported, terminalUsageReported bool
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		var frame dto.ClaudeResponse
+		if err = decodeClaudeStreamFrame(data, &frame); err != nil {
+			sr.Stop(err)
+			return
+		}
+		if frame.Type == service.ClaudeCommittedReplyEvent {
+			if messageStarted || claudeInfo.Usage.CommittedReply || !service.AcceptsClaudeCommittedReplyEvent(resp) ||
+				(c.Writer.Written() && !common.HasOnlySSEPrelude(c)) {
+				err = types.NewError(errors.New("invalid private Claude accounting event"), types.ErrorCodeBadResponseBody, types.ErrOptionWithSkipRetry())
+				sr.Stop(err)
+				return
+			}
+			claudeInfo.Usage.CommittedReply = true
+			return
+		}
 		err = handleStreamFrame(c, info, claudeInfo, data, &frame)
 		if err != nil {
 			sr.Stop(err)
@@ -215,7 +235,7 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		}
 	})
 	if err != nil {
-		if messageStarted {
+		if messageStarted || claudeInfo.Usage.CommittedReply {
 			types.ErrOptionWithSkipRetry()(err)
 		}
 		return nil, err
@@ -252,7 +272,9 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	if claudeInfo.Usage == nil {
 		claudeInfo.Usage = &dto.Usage{}
 	}
-	if claudeResponse.Usage != nil {
+	if service.TakeClaudeCommittedReply(httpResp) {
+		*claudeInfo.Usage = dto.Usage{CommittedReply: true, UsageSemantic: dto.BillingUsageSemanticAnthropic}
+	} else if claudeResponse.Usage != nil {
 		claudeInfo.Usage.PromptTokens = claudeResponse.Usage.InputTokens
 		claudeInfo.Usage.CompletionTokens = claudeResponse.Usage.OutputTokens
 		claudeInfo.Usage.TotalTokens = claudeResponse.Usage.InputTokens + claudeResponse.Usage.OutputTokens

@@ -75,6 +75,7 @@
 服务端在所有登录方式的统一 Session 签发出口执行两级账户限制：
 
 - `USER_SESSION_ACTIVE_LIMIT`（默认 `50`）：单用户未过期且状态为 active 的 Session 上限。达到上限时新登录返回 `409 AUTH_SESSION_LIMIT`。
+- `USER_SESSION_IDLE_TIMEOUT_SECONDS`（默认 `0`）：大于零时，从登录或最近一次成功刷新令牌起计时，达到期限即要求重新登录并释放活跃名额。正常使用后台时，按需刷新令牌会更新时间。原有 30 天固定期限也继续生效，所有实例应使用相同设置。
 - `USER_SESSION_ISSUANCE_LIMIT`（默认 `100`）和 `USER_SESSION_ISSUANCE_WINDOW_SECONDS`（默认 `86400`）：统计窗口内该用户创建的所有 Session，包含已撤销和旧鉴权版本的记录。达到上限时返回 `429 AUTH_SESSION_ISSUANCE_LIMIT`。
 - 这两次计数与插入不加跨数据库锁；极端并发登录可能出现少量超额，但计数失败会拒绝签发，不会降级放行。
 

@@ -177,7 +177,8 @@ func nativeCapacityScope(failure *types.NewAPIError, model string) string {
 
 // Finish is called once for each acquired attempt, including local errors
 // before dispatch. Only explicit pre-admission capacity evidence opens a gate.
-func (a *NativeCapacityAttempt) Finish(failure *types.NewAPIError, committed, dispatched bool) {
+// Response headers and transport-only SSE writes do not start a model reply.
+func (a *NativeCapacityAttempt) Finish(failure *types.NewAPIError, replyStarted, dispatched bool) {
 	if a == nil {
 		return
 	}
@@ -185,7 +186,7 @@ func (a *NativeCapacityAttempt) Finish(failure *types.NewAPIError, committed, di
 		close(a.stop)
 	}
 	op := ""
-	if dispatched && !committed {
+	if dispatched && !replyStarted && !types.IsSkipRetryError(failure) {
 		op = nativeCapacityScope(failure, a.model)
 	}
 	if op == "" && a.trial {
