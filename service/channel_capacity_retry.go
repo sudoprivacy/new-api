@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -40,10 +41,10 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	// A different channel may still have the checkpoint. Avoid repeating a
 	// failed rebuild on the same channel within this request.
 	checkpointConflict := uncommitted && isClaudeCheckpointRejection(err)
-	// An HTTP 502 from the Messages origin can spend the entire retry budget
-	// on one channel. Leave the caller's retry policy and reset eligibility intact.
-	originBadGateway := uncommitted && p.RequestPath == "/v1/messages" && err != nil &&
-		err.StatusCode == http.StatusBadGateway && err.GetErrorCode() == types.ErrorCodeBadResponseStatusCode
+	// Spend the existing retry budget on other eligible channels after an origin error.
+	originFailure := uncommitted && p.RequestPath == "/v1/messages" && err != nil &&
+		err.GetErrorCode() == types.ErrorCodeBadResponseStatusCode && err.StatusCode >= http.StatusInternalServerError &&
+		operation_setting.ShouldRetryByStatusCode(err.StatusCode)
 	headerOnly := c.GetBool(claudeHeaderSessionContext)
 	enrolled := (uncommitted || CanRetryAfterClaudePrelude(c, err)) && c.Request != nil &&
 		claudeConversationSubjects.applies(c.Request.Method, p.RequestPath, channelID, headerOnly)
@@ -69,7 +70,7 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	storeOutage := enrolled && isClaudeConversationStoreUnavailable(err)
 	checkpointUnavailable := (uncommitted || common.HasOnlySSEPrelude(c)) && isClaudeCheckpointsDisabled(c, err)
 	if !admission && !isChannelCapacity429(err) && !checkpointConflict && !storeOutage &&
-		!checkpointUnavailable && !originBadGateway && !retrySignedSession {
+		!checkpointUnavailable && !originFailure && !retrySignedSession {
 		return false
 	}
 	// Within this request, do not resend to a channel that just refused it.

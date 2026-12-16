@@ -118,54 +118,78 @@ func TestCapacityRetrySelectsRemainingGroupMemberAndReturnsProviderLimit(t *test
 	assert.True(t, p.NonCapacityFailure)
 }
 
-func TestClaudeBadGatewayRetrySkipsFailedChannel(t *testing.T) {
-	db := setupChannelSelectAutoGroupsTest(t)
-	const modelName = "claude-origin-test-model"
-	createChannelSelectAutoGroupsChannel(t, db, 411, "team", modelName)
-	createChannelSelectAutoGroupsChannel(t, db, 412, "team", modelName)
-	createChannelSelectAutoGroupsChannel(t, db, 413, "other", modelName)
-	model.InitChannelCache()
-
-	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
-	p := &RetryParam{Ctx: c, TokenGroup: "team", ModelName: modelName, RequestPath: c.Request.URL.Path}
-	first, _, err := CacheGetRandomSatisfiedChannel(p)
-	require.NoError(t, err)
-	require.NotNil(t, first)
-	failure := RelayErrorHandler(c, &http.Response{
-		StatusCode: http.StatusBadGateway,
-		Body:       io.NopCloser(strings.NewReader(`{"status":502,"title":"Bad gateway","detail":"The origin web server returned an invalid or incomplete response"}`)),
-	}, false)
-	require.Equal(t, types.ErrorCodeBadResponseStatusCode, failure.GetErrorCode())
-	p.RecordChannelFailure(c, failure, first.Id)
-	require.Equal(t, []int{first.Id}, p.ExhaustedChannels)
-	require.Same(t, failure, p.TerminalError)
-	require.True(t, p.NonCapacityFailure)
-	require.Empty(t, p.coordinatedBindings)
-	p.IncreaseRetry()
-	second, _, err := CacheGetRandomSatisfiedChannel(p)
-	require.NoError(t, err)
-	require.NotNil(t, second)
-	require.Contains(t, []int{411, 412}, second.Id)
-	require.NotEqual(t, first.Id, second.Id)
-
+func TestClaudeOriginFailureRetrySkipsFailedChannel(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		path    string
-		prepare func(*gin.Context)
+		name   string
+		status int
+		body   string
 	}{
-		{"committed", "/v1/messages", func(c *gin.Context) { c.Writer.WriteHeaderNow() }},
-		{"pinned", "/v1/messages", func(c *gin.Context) { c.Set("specific_channel_id", first.Id) }},
-		{"other protocol", "/v1/chat/completions", func(*gin.Context) {}},
+		{"bad gateway", http.StatusBadGateway, `{"status":502,"title":"Bad gateway","detail":"The origin web server returned an invalid or incomplete response"}`},
+		{"unavailable origin", http.StatusServiceUnavailable, "<title>Service unavailable</title>"},
+		{"origin routing error", 530, "<title>Origin routing is unavailable</title>"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			db := setupChannelSelectAutoGroupsTest(t)
+			const modelName = "claude-origin-test-model"
+			createChannelSelectAutoGroupsChannel(t, db, 411, "team", modelName)
+			createChannelSelectAutoGroupsChannel(t, db, 412, "team", modelName)
+			createChannelSelectAutoGroupsChannel(t, db, 413, "other", modelName)
+			model.InitChannelCache()
+
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
-			c.Request = httptest.NewRequest(http.MethodPost, tc.path, nil)
-			tc.prepare(c)
-			p := &RetryParam{Ctx: c, TokenGroup: "team", ModelName: modelName, RequestPath: tc.path}
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			p := &RetryParam{Ctx: c, TokenGroup: "team", ModelName: modelName, RequestPath: c.Request.URL.Path}
+			first, _, err := CacheGetRandomSatisfiedChannel(p)
+			require.NoError(t, err)
+			require.NotNil(t, first)
+			failure := RelayErrorHandler(c, &http.Response{
+				StatusCode: tc.status,
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+			}, false)
+			require.Equal(t, types.ErrorCodeBadResponseStatusCode, failure.GetErrorCode())
 			p.RecordChannelFailure(c, failure, first.Id)
-			require.Empty(t, p.ExhaustedChannels)
+			require.Equal(t, []int{first.Id}, p.ExhaustedChannels)
+			require.Same(t, failure, p.TerminalError)
+			require.True(t, p.NonCapacityFailure)
+			require.Empty(t, p.coordinatedBindings)
+			p.IncreaseRetry()
+			second, _, err := CacheGetRandomSatisfiedChannel(p)
+			require.NoError(t, err)
+			require.NotNil(t, second)
+			require.Contains(t, []int{411, 412}, second.Id)
+			require.NotEqual(t, first.Id, second.Id)
+
+			for _, tc := range []struct {
+				name    string
+				path    string
+				prepare func(*gin.Context)
+			}{
+				{"committed", "/v1/messages", func(c *gin.Context) { c.Writer.WriteHeaderNow() }},
+				{"pinned", "/v1/messages", func(c *gin.Context) { c.Set("specific_channel_id", first.Id) }},
+				{"other protocol", "/v1/chat/completions", func(*gin.Context) {}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					c, _ := gin.CreateTestContext(httptest.NewRecorder())
+					c.Request = httptest.NewRequest(http.MethodPost, tc.path, nil)
+					tc.prepare(c)
+					p := &RetryParam{Ctx: c, TokenGroup: "team", ModelName: modelName, RequestPath: tc.path}
+					p.RecordChannelFailure(c, failure, first.Id)
+					require.Empty(t, p.ExhaustedChannels)
+				})
+			}
 		})
+	}
+}
+
+func TestClaudeOriginFailureHonorsRetryPolicy(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	for _, status := range []int{http.StatusGatewayTimeout, 524} {
+		p := &RetryParam{Ctx: c, RequestPath: c.Request.URL.Path}
+		failure := RelayErrorHandler(c, &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("<title>Origin timeout</title>"))}, false)
+		p.RecordChannelFailure(c, failure, 411)
+		require.Empty(t, p.ExhaustedChannels)
+		require.True(t, p.NonCapacityFailure)
 	}
 }
 
