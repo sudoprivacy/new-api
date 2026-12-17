@@ -22,6 +22,7 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	admission := isNativeAdmissionFailure(err)
 	keepTerminal := isChannelCapacity429(p.TerminalError) || isClaudeCheckpointRejection(p.TerminalError) ||
 		isClaudeCheckpointsDisabled(c, p.TerminalError) ||
+		isClaudeSDKHopFailure(p.RequestPath, p.TerminalError) ||
 		(len(p.conversationChannels) != 0 && isClaudeConversationStoreUnavailable(p.TerminalError))
 	if !admission || !keepTerminal || types.IsSkipRetryError(err) {
 		p.TerminalError = err
@@ -69,8 +70,9 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	}
 	storeOutage := enrolled && isClaudeConversationStoreUnavailable(err)
 	checkpointUnavailable := (uncommitted || common.HasOnlySSEPrelude(c)) && isClaudeCheckpointsDisabled(c, err)
+	sdkHopFailure := uncommitted && isClaudeSDKHopFailure(p.RequestPath, err)
 	if !admission && !isChannelCapacity429(err) && !checkpointConflict && !storeOutage &&
-		!checkpointUnavailable && !originFailure && !retrySignedSession {
+		!checkpointUnavailable && !originFailure && !retrySignedSession && !sdkHopFailure {
 		return false
 	}
 	// Within this request, do not resend to a channel that just refused it.
@@ -88,6 +90,24 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 		ClearCurrentChannelAffinityCache(c)
 	}
 	return retrySignedSession
+}
+
+// These errors describe the selected SDK hop. When the ordinary relay policy
+// allows a retry, use another eligible channel for this request.
+func isClaudeSDKHopFailure(path string, err *types.NewAPIError) bool {
+	if path != "/v1/messages" || err == nil {
+		return false
+	}
+	switch err.ToClaudeError().Type {
+	case "upstream_access_denied":
+		return err.StatusCode == http.StatusForbidden
+	case "backend_control_unavailable":
+		return err.StatusCode == http.StatusServiceUnavailable
+	case "backend_execution_error":
+		return err.StatusCode == http.StatusBadGateway
+	default:
+		return false
+	}
 }
 
 func isChannelCapacity429(err *types.NewAPIError) bool {

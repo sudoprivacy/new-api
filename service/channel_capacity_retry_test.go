@@ -258,6 +258,11 @@ func TestConversationRetryStaysOnEnrolledGroupMembers(t *testing.T) {
 		{"capacity after progress", "no_available_accounts", "No available accounts", 503, true, true},
 		{"rate limit after progress", "upstream_rate_limit", "Rate limited", 429, true, true},
 		{"checkpoint mismatch", "checkpoint_mismatch", "Conversation history rejected", 409, true, false},
+		{"SDK upstream account denied", "upstream_access_denied", "Claude denied access for the selected upstream account", 403, true, false},
+		{"SDK backend control unavailable", "backend_control_unavailable", "Could not verify the saved conversation backend.", 503, true, false},
+		{"SDK execution failed", "backend_execution_error", "The SDK backend could not complete the request", 502, true, false},
+		{"client authorization denied", "permission_error", "Client denied", 403, false, false},
+		{"account denied after stream starts", "upstream_access_denied", "Claude denied access for the selected upstream account", 403, false, true},
 		{"overload", "upstream_overloaded", "Overloaded", 503, false, false},
 	}
 	for _, memory := range []bool{false, true} {
