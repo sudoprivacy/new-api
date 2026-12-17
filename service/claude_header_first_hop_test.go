@@ -93,7 +93,7 @@ func TestMissingClaudeSessionHeaderFailsOverToSignedRoutes(t *testing.T) {
 			retry := &RetryParam{Ctx: c, RequestPath: "/v1/messages"}
 			assert.Equal(t, tc.allowFallback, retry.RecordChannelFailure(c, failure, channel))
 			if tc.allowFallback {
-				assert.ElementsMatch(t, []int{41, 42}, retry.conversationChannels)
+				assert.ElementsMatch(t, []int{41, 42}, conversationRouting(c).channels)
 				assert.Equal(t, []int{40}, retry.ExhaustedChannels)
 			} else {
 				assert.Empty(t, retry.ExhaustedChannels)

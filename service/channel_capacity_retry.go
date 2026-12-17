@@ -3,7 +3,6 @@
 package service
 
 import (
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -23,7 +22,7 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	keepTerminal := isChannelCapacity429(p.TerminalError) || isClaudeCheckpointRejection(p.TerminalError) ||
 		isClaudeCheckpointsDisabled(c, p.TerminalError) ||
 		isClaudeSDKHopFailure(p.RequestPath, p.TerminalError) ||
-		(len(p.conversationChannels) != 0 && isClaudeConversationStoreUnavailable(p.TerminalError))
+		(requiresSignedClaudeChannel(c) && isClaudeConversationStoreUnavailable(p.TerminalError))
 	if !admission || !keepTerminal || types.IsSkipRetryError(err) {
 		p.TerminalError = err
 	}
@@ -59,15 +58,8 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 		retrySignedSession = len(ids) == 1 && strings.TrimSpace(ids[0]) != ""
 	}
 	// Keep one signed checkpoint identity for this request's remaining hops.
-	if (enrolled || retrySignedSession) && len(p.conversationChannels) == 0 {
-		p.conversationChannels = slices.Collect(maps.Keys(claudeConversationSubjects.channels))
-		if headerOnly {
-			for id := range claudeConversationSubjects.headerSessionChannels {
-				if !claudeConversationSubjects.channels[id] {
-					p.conversationChannels = append(p.conversationChannels, id)
-				}
-			}
-		}
+	if enrolled || retrySignedSession {
+		requireSignedClaudeChannel(c, headerOnly)
 	}
 	storeOutage := enrolled && isClaudeConversationStoreUnavailable(err)
 	checkpointUnavailable := (uncommitted || common.HasOnlySSEPrelude(c)) && isClaudeCheckpointsDisabled(c, err)
