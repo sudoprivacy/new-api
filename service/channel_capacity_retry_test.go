@@ -82,40 +82,53 @@ func TestTerminalRelayFailurePreservesProviderLimitAcrossEmptyPools(t *testing.T
 	assert.Same(t, httpEmpty, p.TerminalError)
 }
 
-func TestCapacityRetrySelectsRemainingGroupMemberAndReturnsProviderLimit(t *testing.T) {
-	db := setupChannelSelectAutoGroupsTest(t)
-	const modelName = "capacity-test-model"
-	createChannelSelectAutoGroupsChannel(t, db, 401, "team", modelName)
-	createChannelSelectAutoGroupsChannel(t, db, 402, "team", modelName)
-	createChannelSelectAutoGroupsChannel(t, db, 403, "other", modelName)
-	model.InitChannelCache()
+func TestCapacityRetrySelectsRemainingGroupMemberAndReturnsRateLimit(t *testing.T) {
+	for _, tc := range []struct{ name, kind, body string }{
+		{"provider limit", "upstream_rate_limit", `{"type":"error","error":{"type":"upstream_rate_limit","message":"rate limited"}}`},
+		{"native concurrency limit", "gateway_concurrency_limit", `{"type":"error","error":{"type":"rate_limit_error","code":"gateway_concurrency_limit","message":"Concurrency limit exceeded for user"}}`},
+		{"native queue full", "gateway_queue_full", `{"type":"error","error":{"type":"rate_limit_error","code":"gateway_queue_full","message":"Too many pending requests"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupChannelSelectAutoGroupsTest(t)
+			const modelName = "capacity-test-model"
+			createChannelSelectAutoGroupsChannel(t, db, 401, "team", modelName)
+			createChannelSelectAutoGroupsChannel(t, db, 402, "team", modelName)
+			createChannelSelectAutoGroupsChannel(t, db, 403, "other", modelName)
+			model.InitChannelCache()
 
-	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	p := &RetryParam{Ctx: c, TokenGroup: "team", ModelName: modelName, RequestPath: "/v1/messages"}
-	first, _, err := CacheGetRandomSatisfiedChannel(p)
-	require.NoError(t, err)
-	require.NotNil(t, first)
-	require.Contains(t, []int{401, 402}, first.Id)
-	rate := RelayErrorHandler(c, &http.Response{StatusCode: 429, Body: io.NopCloser(strings.NewReader(
-		`{"type":"error","error":{"type":"upstream_rate_limit","message":"rate limited"}}`))}, false)
-	p.RecordChannelFailure(c, rate, first.Id)
-	p.IncreaseRetry()
-	second, _, err := CacheGetRandomSatisfiedChannel(p)
-	require.NoError(t, err)
-	require.NotNil(t, second)
-	require.Contains(t, []int{401, 402}, second.Id)
-	require.NotEqual(t, first.Id, second.Id)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			p := &RetryParam{Ctx: c, TokenGroup: "team", ModelName: modelName, RequestPath: "/v1/messages"}
+			first, _, err := CacheGetRandomSatisfiedChannel(p)
+			require.NoError(t, err)
+			require.NotNil(t, first)
+			require.Contains(t, []int{401, 402}, first.Id)
+			rate := RelayErrorHandler(c, &http.Response{
+				StatusCode: http.StatusTooManyRequests,
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+			}, false)
+			require.Equal(t, tc.kind, rate.ToClaudeError().Type)
+			p.RecordChannelFailure(c, rate, first.Id)
+			require.Equal(t, []int{first.Id}, p.ExhaustedChannels)
+			require.Empty(t, p.coordinatedBindings)
+			p.IncreaseRetry()
+			second, _, err := CacheGetRandomSatisfiedChannel(p)
+			require.NoError(t, err)
+			require.NotNil(t, second)
+			require.Contains(t, []int{401, 402}, second.Id)
+			require.NotEqual(t, first.Id, second.Id)
 
-	c.Writer.WriteHeaderNow()
-	empty := RelayErrorHandler(c, &http.Response{StatusCode: 503, Body: io.NopCloser(strings.NewReader(
-		`{"type":"error","error":{"type":"api_error","code":"no_available_accounts","message":"No available accounts: no schedulable capacity"}}`))}, false)
-	p.RecordChannelFailure(c, empty, second.Id)
-	p.IncreaseRetry()
-	next, _, err := CacheGetRandomSatisfiedChannel(p)
-	require.NoError(t, err)
-	assert.Nil(t, next)
-	assert.Same(t, rate, p.TerminalError)
-	assert.True(t, p.NonCapacityFailure)
+			c.Writer.WriteHeaderNow()
+			empty := RelayErrorHandler(c, &http.Response{StatusCode: 503, Body: io.NopCloser(strings.NewReader(
+				`{"type":"error","error":{"type":"api_error","code":"no_available_accounts","message":"No available accounts: no schedulable capacity"}}`))}, false)
+			p.RecordChannelFailure(c, empty, second.Id)
+			p.IncreaseRetry()
+			next, _, err := CacheGetRandomSatisfiedChannel(p)
+			require.NoError(t, err)
+			assert.Nil(t, next)
+			assert.Same(t, rate, p.TerminalError)
+			assert.True(t, p.NonCapacityFailure)
+		})
+	}
 }
 
 func TestClaudeOriginFailureRetrySkipsFailedChannel(t *testing.T) {

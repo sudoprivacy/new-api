@@ -122,6 +122,9 @@ func TestClaudeCapacityRetryAfterTransportPrelude(t *testing.T) {
 	}{
 		{name: "SDK rate limit", kind: "upstream_rate_limit", status: 429, retries: 1, want: true},
 		{name: "provider rate limit", kind: "rate_limit_error", status: 429, retries: 1, want: true},
+		{name: "native concurrency limit", kind: "gateway_concurrency_limit", status: 429, retries: 1, want: true},
+		{name: "native queue full", kind: "gateway_queue_full", status: 429, retries: 1, want: true},
+		{name: "billing quota", kind: "rate_limit_exceeded", status: 429, retries: 1},
 		{name: "native admission", kind: "no_available_accounts", message: "No available accounts: no schedulable capacity", status: 503, retries: 1, want: true},
 		{name: "native SDK worker unavailable", kind: "backend_unavailable", status: 503, retries: 1, want: true},
 		{name: "native SDK worker unavailable with wrong status", kind: "backend_unavailable", status: 502, retries: 1},
