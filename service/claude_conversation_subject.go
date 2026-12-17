@@ -149,6 +149,15 @@ func (s *claudeConversationFederation) stamp(req *http.Request, caller http.Head
 	if len(ids) != 0 {
 		req.Header[http.CanonicalHeaderKey(claudeSessionIDHeader)] = slices.Clone(ids)
 	}
+	// Claude Code uses the parent session for routing and identifies each
+	// subagent separately. Replace any channel-provided values on enrolled hops.
+	for _, name := range []string{"X-Claude-Code-Agent-Id", "X-Claude-Code-Parent-Agent-Id"} {
+		if values := caller.Values(name); len(values) != 0 {
+			req.Header[name] = slices.Clone(values)
+		} else {
+			req.Header.Del(name)
+		}
+	}
 	// An affinity hint already identifies the calling session's parent. Pass
 	// only its session ID to the enrolled gateway; the hint grants no access.
 	if parent := claudeParentSession(caller); parent != "" {
