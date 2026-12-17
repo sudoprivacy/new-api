@@ -109,7 +109,8 @@ func isChannelCapacity429(err *types.NewAPIError) bool {
 		return false
 	}
 	switch err.ToClaudeError().Type {
-	case "upstream_rate_limit", "rate_limit_error", "backend_busy":
+	case "upstream_rate_limit", "rate_limit_error", "backend_busy",
+		"gateway_concurrency_limit", "gateway_queue_full":
 		return true
 	default:
 		return false
