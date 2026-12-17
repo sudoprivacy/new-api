@@ -262,7 +262,6 @@ func TestConversationRetryStaysOnEnrolledGroupMembers(t *testing.T) {
 		{"SDK backend control unavailable", "backend_control_unavailable", "Could not verify the saved conversation backend.", 503, true, false},
 		{"SDK execution failed", "backend_execution_error", "The SDK backend could not complete the request", 502, true, false},
 		{"client authorization denied", "permission_error", "Client denied", 403, false, false},
-		{"account denied after stream starts", "upstream_access_denied", "Claude denied access for the selected upstream account", 403, false, true},
 		{"overload", "upstream_overloaded", "Overloaded", 503, false, false},
 	}
 	for _, memory := range []bool{false, true} {
@@ -332,6 +331,32 @@ func TestConversationRetryStaysOnEnrolledGroupMembers(t *testing.T) {
 				require.NotNil(t, available)
 				assert.Equal(t, 421, available.Id, "a later request can try the recovered channel")
 			})
+		}
+	}
+}
+
+func TestSDKHopFailuresDoNotEnableRetryAfterTheStreamStarts(t *testing.T) {
+	for _, prelude := range []bool{true, false} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		if prelude {
+			common.TrackSSEPrelude(c)
+			require.NoError(t, common.WriteSSEPrelude(c, ": PING\n\n"))
+		} else {
+			_, err := c.Writer.WriteString("assistant output")
+			require.NoError(t, err)
+		}
+		for kind, status := range map[string]int{
+			"upstream_access_denied":      http.StatusForbidden,
+			"backend_control_unavailable": http.StatusServiceUnavailable,
+			"backend_execution_error":     http.StatusBadGateway,
+		} {
+			failure := types.WithClaudeError(types.ClaudeError{Type: kind}, status)
+			retry := &RetryParam{Ctx: c, RequestPath: "/v1/messages"}
+			assert.False(t, retry.RecordChannelFailure(c, failure, 421))
+			assert.False(t, CanRetryAfterClaudePrelude(c, failure))
+			assert.Empty(t, retry.ExhaustedChannels)
+			assert.Empty(t, retry.coordinatedBindings)
 		}
 	}
 }
