@@ -108,3 +108,31 @@ func TestClaudeHeaderSessionAliases(t *testing.T) {
 	require.Equal(t, caller.Values(claudeSessionIDHeader),
 		stamp(12, 19, caller, true, "/v1/messages").Header.Values(claudeSessionIDHeader))
 }
+
+func TestClaudeConversationSubjectForwardsAgentIdentityOnEnrolledHops(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1796900000, 0)
+	signer := &claudeConversationFederation{key: bytes.Repeat([]byte{7}, 32), channels: map[int]bool{11: true, 12: true}}
+	caller := http.Header{}
+	caller.Set("X-Claude-Code-Agent-Id", "agent-alpha")
+	caller.Set("X-Claude-Code-Parent-Agent-Id", "agent-parent")
+	for _, channel := range []int{11, 12, 99} {
+		upstream, err := http.NewRequest(http.MethodPost, "https://fixture.invalid/v1/messages", nil)
+		require.NoError(t, err)
+		upstream.Header.Set("X-Api-Key", "fixture-channel")
+		if channel != 99 {
+			upstream.Header.Set("X-Claude-Code-Agent-Id", "stale-channel-id")
+		}
+		require.NoError(t, signer.stamp(upstream, caller, channel, 19, false, now))
+		if channel == 99 {
+			require.Empty(t, upstream.Header.Get("X-Claude-Code-Agent-Id"))
+			require.Empty(t, upstream.Header.Get("X-Claude-Code-Parent-Agent-Id"))
+			continue
+		}
+		require.Equal(t, "agent-alpha", upstream.Header.Get("X-Claude-Code-Agent-Id"))
+		require.Equal(t, "agent-parent", upstream.Header.Get("X-Claude-Code-Parent-Agent-Id"))
+		require.NoError(t, signer.stamp(upstream, nil, channel, 19, false, now))
+		require.Empty(t, upstream.Header.Get("X-Claude-Code-Agent-Id"))
+		require.Empty(t, upstream.Header.Get("X-Claude-Code-Parent-Agent-Id"))
+	}
+}
