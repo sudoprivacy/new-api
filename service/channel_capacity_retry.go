@@ -99,10 +99,11 @@ func isClaudeSDKHopFailure(path string, err *types.NewAPIError) bool {
 	if path != "/v1/messages" || err == nil {
 		return false
 	}
+	if isClaudeSDKAccountRefusal(err) {
+		return true
+	}
 	switch err.ToClaudeError().Type {
-	case "upstream_access_denied":
-		return err.StatusCode == http.StatusForbidden
-	case "backend_control_unavailable", "backend_unavailable":
+	case "backend_control_unavailable":
 		return err.StatusCode == http.StatusServiceUnavailable
 	case "backend_execution_error":
 		return err.StatusCode == http.StatusBadGateway
@@ -123,17 +124,26 @@ func isChannelCapacity429(err *types.NewAPIError) bool {
 	}
 }
 
-// CanRetryAfterClaudePrelude permits an explicit capacity rejection within the
+// CanRetryAfterClaudePrelude permits explicit pre-output rejections within the
 // existing SSE response. The caller still applies ordinary retry policy.
 func CanRetryAfterClaudePrelude(c *gin.Context, err *types.NewAPIError) bool {
 	return common.HasOnlySSEPrelude(c) && (isChannelCapacity429(err) || isNativeAdmissionFailure(err) ||
-		isClaudeCheckpointsDisabled(c, err) || isClaudeSDKWorkerUnavailable(c, err))
+		isClaudeCheckpointsDisabled(c, err) || (c.Request != nil && c.Request.Method == http.MethodPost &&
+		c.Request.URL.Path == "/v1/messages" && isClaudeSDKAccountRefusal(err)))
 }
 
-func isClaudeSDKWorkerUnavailable(c *gin.Context, err *types.NewAPIError) bool {
-	return err != nil && err.StatusCode == http.StatusServiceUnavailable && c.Request != nil &&
-		c.Request.Method == http.MethodPost && c.Request.URL.Path == "/v1/messages" &&
-		err.ToClaudeError().Type == "backend_unavailable"
+func isClaudeSDKAccountRefusal(err *types.NewAPIError) bool {
+	if err == nil {
+		return false
+	}
+	switch err.ToClaudeError().Type {
+	case "upstream_access_denied":
+		return err.StatusCode == http.StatusForbidden
+	case "backend_unavailable":
+		return err.StatusCode == http.StatusServiceUnavailable
+	default:
+		return false
+	}
 }
 
 func isClaudeCheckpointRejection(err *types.NewAPIError) bool {
