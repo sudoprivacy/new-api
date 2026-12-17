@@ -35,6 +35,7 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 
 	// A committed response and a provider limit cannot authorize a reset.
 	uncommitted := !c.Writer.Written()
+	preludeRetry := CanRetryAfterClaudePrelude(c, err)
 	preAdmission := admission && uncommitted
 	if !preAdmission {
 		p.NonCapacityFailure = true
@@ -47,7 +48,7 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 		err.GetErrorCode() == types.ErrorCodeBadResponseStatusCode && err.StatusCode >= http.StatusInternalServerError &&
 		operation_setting.ShouldRetryByStatusCode(err.StatusCode)
 	headerOnly := c.GetBool(claudeHeaderSessionContext)
-	enrolled := (uncommitted || CanRetryAfterClaudePrelude(c, err)) && c.Request != nil &&
+	enrolled := (uncommitted || preludeRetry) && c.Request != nil &&
 		claudeConversationSubjects.applies(c.Request.Method, p.RequestPath, channelID, headerOnly)
 	// An unenrolled first hop may discard the caller's explicit session ID.
 	retrySignedSession := uncommitted && headerOnly && !enrolled && claudeConversationSubjects != nil &&
@@ -70,7 +71,7 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	}
 	storeOutage := enrolled && isClaudeConversationStoreUnavailable(err)
 	checkpointUnavailable := (uncommitted || common.HasOnlySSEPrelude(c)) && isClaudeCheckpointsDisabled(c, err)
-	sdkHopFailure := uncommitted && isClaudeSDKHopFailure(p.RequestPath, err)
+	sdkHopFailure := (uncommitted || preludeRetry) && isClaudeSDKHopFailure(p.RequestPath, err)
 	if !admission && !isChannelCapacity429(err) && !checkpointConflict && !storeOutage &&
 		!checkpointUnavailable && !originFailure && !retrySignedSession && !sdkHopFailure {
 		return false
@@ -101,7 +102,7 @@ func isClaudeSDKHopFailure(path string, err *types.NewAPIError) bool {
 	switch err.ToClaudeError().Type {
 	case "upstream_access_denied":
 		return err.StatusCode == http.StatusForbidden
-	case "backend_control_unavailable":
+	case "backend_control_unavailable", "backend_unavailable":
 		return err.StatusCode == http.StatusServiceUnavailable
 	case "backend_execution_error":
 		return err.StatusCode == http.StatusBadGateway
@@ -125,7 +126,14 @@ func isChannelCapacity429(err *types.NewAPIError) bool {
 // CanRetryAfterClaudePrelude permits an explicit capacity rejection within the
 // existing SSE response. The caller still applies ordinary retry policy.
 func CanRetryAfterClaudePrelude(c *gin.Context, err *types.NewAPIError) bool {
-	return common.HasOnlySSEPrelude(c) && (isChannelCapacity429(err) || isNativeAdmissionFailure(err) || isClaudeCheckpointsDisabled(c, err))
+	return common.HasOnlySSEPrelude(c) && (isChannelCapacity429(err) || isNativeAdmissionFailure(err) ||
+		isClaudeCheckpointsDisabled(c, err) || isClaudeSDKWorkerUnavailable(c, err))
+}
+
+func isClaudeSDKWorkerUnavailable(c *gin.Context, err *types.NewAPIError) bool {
+	return err != nil && err.StatusCode == http.StatusServiceUnavailable && c.Request != nil &&
+		c.Request.Method == http.MethodPost && c.Request.URL.Path == "/v1/messages" &&
+		err.ToClaudeError().Type == "backend_unavailable"
 }
 
 func isClaudeCheckpointRejection(err *types.NewAPIError) bool {
