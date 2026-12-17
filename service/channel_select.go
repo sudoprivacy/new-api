@@ -19,11 +19,10 @@ type RetryParam struct {
 	Retry        *int
 	resetNextTry bool
 
-	ExhaustedChannels    []int
-	NonCapacityFailure   bool
-	coordinatedBindings  map[int]string
-	TerminalError        *types.NewAPIError
-	conversationChannels []int
+	ExhaustedChannels   []int
+	NonCapacityFailure  bool
+	coordinatedBindings map[int]string
+	TerminalError       *types.NewAPIError
 }
 
 func (p *RetryParam) GetRetry() int {
@@ -171,7 +170,17 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 // PickChannel applies the same request exclusions when the cooldown guard
 // needs to select another channel within the resolved group.
 func (p *RetryParam) PickChannel(group string, retry int, excluded []int) (*model.Channel, error) {
-	return model.GetRandomSatisfiedChannelWithin(group, p.ModelName, retry, p.RequestPath, model.ChannelCandidates{
-		Only: p.conversationChannels, Excluded: excluded,
-	})
+	scope := model.ChannelCandidates{Excluded: excluded}
+	if routing := conversationRouting(p.Ctx); routing != nil {
+		scope.Only = routing.channels
+		channel, err := model.GetRandomSatisfiedChannelWithin(group, p.ModelName, retry, p.RequestPath, scope)
+		if channel != nil {
+			routing.required = true
+		}
+		if routing.required || err != nil {
+			return channel, err
+		}
+		scope.Only = nil
+	}
+	return model.GetRandomSatisfiedChannelWithin(group, p.ModelName, retry, p.RequestPath, scope)
 }

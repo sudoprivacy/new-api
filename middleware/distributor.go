@@ -111,7 +111,8 @@ func Distribute() func(c *gin.Context) {
 							userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
 							autoGroups := service.GetRequestAutoGroups(c, userGroup)
 							for _, g := range autoGroups {
-								if model.IsChannelEnabledForGroupModel(g, modelRequest.Model, preferred.Id) {
+								if model.IsChannelEnabledForGroupModel(g, modelRequest.Model, preferred.Id) &&
+									service.AllowsClaudeConversationAffinity(c, g, modelRequest.Model, preferred.Id) {
 									selectGroup = g
 									common.SetContextKey(c, constant.ContextKeyAutoGroup, g)
 									channel = preferred
@@ -120,7 +121,8 @@ func Distribute() func(c *gin.Context) {
 									break
 								}
 							}
-						} else if model.IsChannelEnabledForGroupModel(usingGroup, modelRequest.Model, preferred.Id) {
+						} else if model.IsChannelEnabledForGroupModel(usingGroup, modelRequest.Model, preferred.Id) &&
+							service.AllowsClaudeConversationAffinity(c, usingGroup, modelRequest.Model, preferred.Id) {
 							channel = preferred
 							selectGroup = usingGroup
 							affinityUsable = true
@@ -237,6 +239,9 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 		return nil, seekErr
 	}
 	c.Request.Body = io.NopCloser(storage)
+	if c.Request.Method == http.MethodPost && c.Request.URL.Path == "/v1/messages" {
+		service.PrepareClaudeConversationRouting(c, []byte(gjson.GetBytes(requestBody, "metadata").Raw))
+	}
 
 	return &ModelRequest{
 		Model: model,

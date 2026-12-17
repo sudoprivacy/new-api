@@ -401,7 +401,7 @@ func TestConversationStoreOutageHonorsRetryBoundaries(t *testing.T) {
 			}
 			p := &RetryParam{Ctx: c, RequestPath: tc.path}
 			p.RecordChannelFailure(c, outage, tc.id)
-			assert.Empty(t, p.conversationChannels)
+			assert.False(t, requiresSignedClaudeChannel(c))
 			assert.Empty(t, p.ExhaustedChannels)
 			assert.Empty(t, p.coordinatedBindings)
 			assert.True(t, p.NonCapacityFailure)
@@ -459,7 +459,7 @@ func TestCheckpointUnavailableBeforeReplyOnOrdinaryMessagesChannel(t *testing.T)
 			p := &RetryParam{Ctx: c, RequestPath: tc.path}
 			p.RecordChannelFailure(c, outage, 431)
 			assert.Equal(t, tc.want, len(p.ExhaustedChannels) == 1)
-			assert.Empty(t, p.conversationChannels)
+			assert.False(t, requiresSignedClaudeChannel(c))
 			assert.Empty(t, p.coordinatedBindings)
 			assert.True(t, p.NonCapacityFailure)
 			if tc.want {
