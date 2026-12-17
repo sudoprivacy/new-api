@@ -123,6 +123,8 @@ func TestClaudeCapacityRetryAfterTransportPrelude(t *testing.T) {
 		{name: "SDK rate limit", kind: "upstream_rate_limit", status: 429, retries: 1, want: true},
 		{name: "provider rate limit", kind: "rate_limit_error", status: 429, retries: 1, want: true},
 		{name: "native admission", kind: "no_available_accounts", message: "No available accounts: no schedulable capacity", status: 503, retries: 1, want: true},
+		{name: "native SDK worker unavailable", kind: "backend_unavailable", status: 503, retries: 1, want: true},
+		{name: "native SDK worker unavailable with wrong status", kind: "backend_unavailable", status: 502, retries: 1},
 		{name: "unknown 429", kind: "api_error", status: 429, retries: 1},
 		{name: "upstream overload", kind: "upstream_overloaded", status: 503, retries: 1},
 		{name: "untracked stream", kind: "upstream_rate_limit", status: 429, retries: 1, untracked: true},
@@ -176,6 +178,8 @@ func TestClaudeRetryDoesNotResumeAfterUnclassifiedWrites(t *testing.T) {
 			require.NoError(t, helper.PingData(c))
 			failure := types.WithClaudeError(types.ClaudeError{Type: "upstream_rate_limit"}, http.StatusTooManyRequests)
 			require.False(t, shouldRetry(c, failure, 1, false))
+			unavailable := types.WithClaudeError(types.ClaudeError{Type: "backend_unavailable"}, http.StatusServiceUnavailable)
+			require.False(t, shouldRetry(c, unavailable, 1, false))
 		})
 	}
 }

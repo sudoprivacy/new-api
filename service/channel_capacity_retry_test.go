@@ -260,6 +260,8 @@ func TestConversationRetryStaysOnEnrolledGroupMembers(t *testing.T) {
 		{"checkpoint mismatch", "checkpoint_mismatch", "Conversation history rejected", 409, true, false},
 		{"SDK upstream account denied", "upstream_access_denied", "Claude denied access for the selected upstream account", 403, true, false},
 		{"SDK backend control unavailable", "backend_control_unavailable", "Could not verify the saved conversation backend.", 503, true, false},
+		{"SDK worker unavailable", "backend_unavailable", "The selected SDK worker is temporarily unavailable", 503, true, false},
+		{"SDK worker unavailable after progress", "backend_unavailable", "The selected SDK worker is temporarily unavailable", 503, true, true},
 		{"SDK execution failed", "backend_execution_error", "The SDK backend could not complete the request", 502, true, false},
 		{"client authorization denied", "permission_error", "Client denied", 403, false, false},
 		{"overload", "upstream_overloaded", "Overloaded", 503, false, false},
@@ -357,6 +359,13 @@ func TestSDKHopFailuresDoNotEnableRetryAfterTheStreamStarts(t *testing.T) {
 			assert.False(t, CanRetryAfterClaudePrelude(c, failure))
 			assert.Empty(t, retry.ExhaustedChannels)
 			assert.Empty(t, retry.coordinatedBindings)
+		}
+		if !prelude {
+			unavailable := types.WithClaudeError(types.ClaudeError{Type: "backend_unavailable"}, http.StatusServiceUnavailable)
+			retry := &RetryParam{Ctx: c, RequestPath: "/v1/messages"}
+			assert.False(t, retry.RecordChannelFailure(c, unavailable, 421))
+			assert.False(t, CanRetryAfterClaudePrelude(c, unavailable))
+			assert.Empty(t, retry.ExhaustedChannels)
 		}
 	}
 }
