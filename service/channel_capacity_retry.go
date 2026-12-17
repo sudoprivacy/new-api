@@ -14,6 +14,20 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const claudeAdmissionRefusalContext = "claude_conversation_admission_refusal"
+
+// RecordClaudeAdmissionRefusal consumes the private disposition on a signed
+// gateway hop. It belongs to this error, not to any later attempt.
+func RecordClaudeAdmissionRefusal(c *gin.Context, resp *http.Response, err *types.NewAPIError) {
+	values := resp.Header.Values(claudeConversationAccountingHeader)
+	resp.Header.Del(claudeConversationAccountingHeader)
+	if len(values) == 1 && values[0] == "admission_refused" && isAuthenticatedClaudeHop(resp) &&
+		resp.StatusCode == http.StatusServiceUnavailable && isClaudeConversationStoreUnavailable(err) &&
+		resp.Request.Header.Get(claudeConversationAccountingModeHeader) == claudeConversationAccountingMode {
+		c.Set(claudeAdmissionRefusalContext, err)
+	}
+}
+
 // RecordChannelFailure keeps the public failure separate from each attempt's
 // audit and the evidence required by the reset coordinator. The return
 // value allows a header-only session rejected before admission to try a signed channel.
@@ -120,9 +134,16 @@ func isChannelCapacity429(err *types.NewAPIError) bool {
 // CanRetryAfterClaudePrelude permits explicit pre-output rejections within the
 // existing SSE response. The caller still applies ordinary retry policy.
 func CanRetryAfterClaudePrelude(c *gin.Context, err *types.NewAPIError) bool {
-	return common.HasOnlySSEPrelude(c) && (isChannelCapacity429(err) || isNativeAdmissionFailure(err) ||
+	if !common.HasOnlySSEPrelude(c) {
+		return false
+	}
+	if isClaudeConversationStoreUnavailable(err) {
+		refusal, _ := c.Get(claudeAdmissionRefusalContext)
+		return refusal == err && requiresSignedClaudeChannel(c)
+	}
+	return isChannelCapacity429(err) || isNativeAdmissionFailure(err) ||
 		isClaudeCheckpointsDisabled(c, err) || (c.Request != nil && c.Request.Method == http.MethodPost &&
-		c.Request.URL.Path == "/v1/messages" && isClaudeSDKAccountRefusal(err)))
+		c.Request.URL.Path == "/v1/messages" && isClaudeSDKAccountRefusal(err))
 }
 
 func isClaudeSDKAccountRefusal(err *types.NewAPIError) bool {
