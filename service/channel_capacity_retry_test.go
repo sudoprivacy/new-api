@@ -259,6 +259,7 @@ func TestConversationRetryStaysOnEnrolledGroupMembers(t *testing.T) {
 		{"rate limit after progress", "upstream_rate_limit", "Rate limited", 429, true, true},
 		{"checkpoint mismatch", "checkpoint_mismatch", "Conversation history rejected", 409, true, false},
 		{"SDK upstream account denied", "upstream_access_denied", "Claude denied access for the selected upstream account", 403, true, false},
+		{"SDK upstream account denied after progress", "upstream_access_denied", "Claude denied access for the selected upstream account", 403, true, true},
 		{"SDK backend control unavailable", "backend_control_unavailable", "Could not verify the saved conversation backend.", 503, true, false},
 		{"SDK worker unavailable", "backend_unavailable", "The selected SDK worker is temporarily unavailable", 503, true, false},
 		{"SDK worker unavailable after progress", "backend_unavailable", "The selected SDK worker is temporarily unavailable", 503, true, true},
