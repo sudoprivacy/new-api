@@ -5,6 +5,7 @@ package service
 import (
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
@@ -32,11 +33,7 @@ func DecodeClaudeHTTPError(c *gin.Context, response *http.Response, statusMappin
 		hints.shouldRetry = values[0]
 	}
 	if values := response.Header.Values("Retry-After"); len(values) == 1 {
-		if _, err := strconv.ParseUint(values[0], 10, 64); err == nil {
-			hints.retryAfter = values[0]
-		} else if _, err := http.ParseTime(values[0]); err == nil {
-			hints.retryAfter = values[0]
-		}
+		hints.retryAfter = values[0]
 	}
 	if hints == (claudeRetryHeaders{}) {
 		return apiError
@@ -60,7 +57,14 @@ func WriteClaudeRetryHeaders(c *gin.Context, apiError *types.NewAPIError) {
 	recorded, _ := value.(map[*types.NewAPIError]claudeRetryHeaders)
 	hints := recorded[apiError]
 	if hints.retryAfter != "" {
-		c.Header("Retry-After", hints.retryAfter)
+		if _, err := strconv.ParseUint(hints.retryAfter, 10, 64); err == nil {
+			c.Header("Retry-After", hints.retryAfter)
+		} else if retryAt, err := http.ParseTime(hints.retryAfter); err == nil {
+			// Claude Code requires seconds. Convert the absolute date when
+			// writing so time spent on other attempts is not added to the wait.
+			seconds := max(0, retryAt.Unix()-time.Now().Unix())
+			c.Header("Retry-After", strconv.FormatInt(seconds, 10))
+		}
 	}
 	if hints.shouldRetry != "" {
 		c.Header("X-Should-Retry", hints.shouldRetry)
