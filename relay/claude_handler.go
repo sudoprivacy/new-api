@@ -211,12 +211,8 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		httpResp = resp.(*http.Response)
 		info.IsStream = info.IsStream || strings.HasPrefix(httpResp.Header.Get("Content-Type"), "text/event-stream")
 		if httpResp.StatusCode != http.StatusOK {
-			newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
-			// sudoapi: Retain a signed checkpoint admission refusal across the relay boundary.
-			service.RecordClaudeAdmissionRefusal(c, httpResp, newAPIError)
-			// reset status code 重置状态码
-			service.ResetStatusCode(newAPIError, statusCodeMappingStr)
-			return newAPIError
+			// sudoapi: Preserve retry guidance on the final Claude HTTP error.
+			return service.DecodeClaudeHTTPError(c, httpResp, statusCodeMappingStr)
 		}
 	}
 
