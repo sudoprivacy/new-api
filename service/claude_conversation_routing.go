@@ -24,9 +24,14 @@ func (s *claudeConversationFederation) signingChannels(headerOnly bool) []int {
 		return nil
 	}
 	channels := slices.Collect(maps.Keys(s.channels))
+	for id := range s.delegatedChannels {
+		if !s.channels[id] {
+			channels = append(channels, id)
+		}
+	}
 	if headerOnly {
 		for id := range s.headerSessionChannels {
-			if !s.channels[id] {
+			if !s.signsAllSessions(id) {
 				channels = append(channels, id)
 			}
 		}

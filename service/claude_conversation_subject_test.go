@@ -27,7 +27,7 @@ func TestClaudeConversationSubjectIsBoundToCallerAndChannel(t *testing.T) {
 	first.Header.Set("X-Api-Key", "fixture-channel-one")
 	caller := http.Header{"X-Session-Id": {"client-conversation"}}
 	caller.Set(claudeSessionAffinityHeader, `{"device_id":"client-device","account_uuid":"client-account","session_id":"parent-conversation"}`)
-	require.NoError(t, signer.stamp(first, caller, 11, 19, false, now))
+	require.NoError(t, signer.stamp(first, caller, 11, 19, false, now, claudeConversationMetadata{}))
 	const expected = "v1.56e4d2ae8ed94def51c270b704997b79367ed9f3f3bef2c009738dd7985fbf31.1796900060.113ba5120cb4d55e9106c8e2ea528e773ebac17727bf99138f8e2d448fff929d"
 	require.Equal(t, expected, first.Header.Get(claudeConversationSubjectHeader))
 	require.Equal(t, claudeConversationAccountingMode, first.Header.Get(claudeConversationAccountingModeHeader))
@@ -39,26 +39,26 @@ func TestClaudeConversationSubjectIsBoundToCallerAndChannel(t *testing.T) {
 	second.Header.Set("Authorization", "Bearer fixture-channel-two")
 	second.Header.Set("X-Api-Key", "unused")
 	second.Header.Set("X-Session-ID", "channel-conversation")
-	require.NoError(t, signer.stamp(second, caller, 12, 19, false, now))
+	require.NoError(t, signer.stamp(second, caller, 12, 19, false, now, claudeConversationMetadata{}))
 	require.Equal(t, "client-conversation", second.Header.Get("X-Session-ID"))
 	require.Equal(t, "parent-conversation", second.Header.Get(claudeConversationParentHeader))
 	assertion := strings.Split(second.Header.Get(claudeConversationSubjectHeader), ".")
 	require.Equal(t, strings.Split(expected, ".")[1], assertion[1])
 	require.NotEqual(t, strings.Split(expected, ".")[3], assertion[3])
-	require.NoError(t, signer.stamp(second, caller, 12, 29, false, now))
+	require.NoError(t, signer.stamp(second, caller, 12, 29, false, now, claudeConversationMetadata{}))
 	require.NotEqual(t, assertion[1], strings.Split(second.Header.Get(claudeConversationSubjectHeader), ".")[1])
 
 	// Keep conflicting inputs visible to sudoapi's validation.
 	caller.Add("X-Session-ID", "second-value")
 	caller.Add(claudeSessionAffinityHeader, `{"session_id":"another-parent"}`)
-	require.NoError(t, signer.stamp(second, caller, 12, 19, false, now))
+	require.NoError(t, signer.stamp(second, caller, 12, 19, false, now, claudeConversationMetadata{}))
 	require.Equal(t, []string{"client-conversation", "second-value"}, second.Header.Values("X-Session-ID"))
 	require.Equal(t, []string{"client-conversation"}, first.Header.Values("X-Session-ID"))
 	require.Empty(t, second.Header.Get(claudeConversationParentHeader))
 
 	for _, config := range []*claudeConversationFederation{nil, signer} {
 		third := request(http.MethodPost, "https://third.invalid/v1/messages")
-		require.NoError(t, config.stamp(third, caller, 99, 19, false, now))
+		require.NoError(t, config.stamp(third, caller, 99, 19, false, now, claudeConversationMetadata{}))
 		require.Empty(t, third.Header.Get(claudeConversationSubjectHeader))
 		require.Empty(t, third.Header.Get(claudeConversationAccountingModeHeader))
 		require.Empty(t, third.Header.Get("X-Session-ID"))
@@ -66,7 +66,7 @@ func TestClaudeConversationSubjectIsBoundToCallerAndChannel(t *testing.T) {
 		require.Empty(t, third.Header.Get(claudeSessionAffinityHeader))
 	}
 	invalid := request(http.MethodPost, "http://third.invalid/v1/messages")
-	require.Error(t, signer.stamp(invalid, caller, 11, 19, false, now))
+	require.Error(t, signer.stamp(invalid, caller, 11, 19, false, now, claudeConversationMetadata{}))
 	require.Empty(t, invalid.Header.Get(claudeConversationSubjectHeader))
 	require.Empty(t, invalid.Header.Get(claudeConversationAccountingModeHeader))
 }
@@ -85,7 +85,7 @@ func TestClaudeHeaderSessionAliases(t *testing.T) {
 		require.NoError(t, err)
 		r.Header.Set("X-Api-Key", "upstream-key")
 		r.Header.Set(claudeConversationSubjectHeader, "injected")
-		require.NoError(t, signer.stamp(r, headers, channel, user, headerOnly, now))
+		require.NoError(t, signer.stamp(r, headers, channel, user, headerOnly, now, claudeConversationMetadata{}))
 		return r
 	}
 	primary := stamp(12, 19, caller, true, "/v1/messages")
@@ -123,7 +123,7 @@ func TestClaudeConversationSubjectForwardsAgentIdentityOnEnrolledHops(t *testing
 		if channel != 99 {
 			upstream.Header.Set("X-Claude-Code-Agent-Id", "stale-channel-id")
 		}
-		require.NoError(t, signer.stamp(upstream, caller, channel, 19, false, now))
+		require.NoError(t, signer.stamp(upstream, caller, channel, 19, false, now, claudeConversationMetadata{}))
 		if channel == 99 {
 			require.Empty(t, upstream.Header.Get("X-Claude-Code-Agent-Id"))
 			require.Empty(t, upstream.Header.Get("X-Claude-Code-Parent-Agent-Id"))
@@ -131,7 +131,7 @@ func TestClaudeConversationSubjectForwardsAgentIdentityOnEnrolledHops(t *testing
 		}
 		require.Equal(t, "agent-alpha", upstream.Header.Get("X-Claude-Code-Agent-Id"))
 		require.Equal(t, "agent-parent", upstream.Header.Get("X-Claude-Code-Parent-Agent-Id"))
-		require.NoError(t, signer.stamp(upstream, nil, channel, 19, false, now))
+		require.NoError(t, signer.stamp(upstream, nil, channel, 19, false, now, claudeConversationMetadata{}))
 		require.Empty(t, upstream.Header.Get("X-Claude-Code-Agent-Id"))
 		require.Empty(t, upstream.Header.Get("X-Claude-Code-Parent-Agent-Id"))
 	}

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -34,42 +35,29 @@ type claudeConversationFederation struct {
 	key                   []byte
 	channels              map[int]bool
 	headerSessionChannels map[int]bool
+	delegatedChannels     map[int]bool
+	proofKey              ed25519.PrivateKey
 }
 
 var claudeConversationSubjects *claudeConversationFederation
 
-// InitClaudeConversationFederation is called once during startup. The keys
-// stay at the router and at the enrolled sudoapi gateways.
+// InitClaudeConversationFederation is called once during startup. Only the
+// router has the delegated signing key.
 func InitClaudeConversationFederation() error {
 	file := os.Getenv("SUDOAPI_CONVERSATION_ROUTER_KEY_FILE")
 	selected := os.Getenv("SUDOAPI_CONVERSATION_ROUTER_CHANNELS")
 	headerSessions := os.Getenv("SUDOAPI_CONVERSATION_ROUTER_HEADER_CHANNELS")
-	if file == "" && selected == "" && headerSessions == "" {
+	delegated := os.Getenv("SUDOAPI_CONVERSATION_ROUTER_DELEGATED_CHANNELS")
+	proofFile := os.Getenv("SUDOAPI_CONVERSATION_ROUTER_PROOF_KEY_FILE")
+	if file == "" && selected == "" && headerSessions == "" && delegated == "" && proofFile == "" {
 		return nil
 	}
-	if !filepath.IsAbs(file) || (selected == "" && headerSessions == "") {
+	if !filepath.IsAbs(file) || selected == "" && headerSessions == "" && delegated == "" {
 		return errors.New("conversation federation requires an absolute key file and a channel allowlist")
 	}
-	info, err := os.Lstat(file)
-	if err != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
-		return errors.New("conversation federation key must be an owner-private regular file")
-	}
-	open, err := os.Open(file)
+	key, err := readClaudeConversationFederationKey(file)
 	if err != nil {
-		return errors.New("conversation federation key is unavailable")
-	}
-	defer open.Close()
-	opened, err := open.Stat()
-	if err != nil || !os.SameFile(info, opened) {
-		return errors.New("conversation federation key changed during startup")
-	}
-	raw, err := io.ReadAll(io.LimitReader(open, 67))
-	if err != nil || len(raw) > 66 {
-		return errors.New("conversation federation key is unavailable")
-	}
-	key, err := hex.DecodeString(strings.TrimSpace(string(raw)))
-	if err != nil || len(key) != sha256.Size {
-		return errors.New("conversation federation key must contain 32 hex-encoded bytes")
+		return err
 	}
 	channels, err := parseClaudeConversationChannels(selected)
 	if err != nil {
@@ -79,8 +67,51 @@ func InitClaudeConversationFederation() error {
 	if err != nil {
 		return err
 	}
-	claudeConversationSubjects = &claudeConversationFederation{key: key, channels: channels, headerSessionChannels: headerChannels}
+	delegatedChannels, err := parseClaudeConversationChannels(delegated)
+	if err != nil {
+		return err
+	}
+	federation := &claudeConversationFederation{key: key, channels: channels, headerSessionChannels: headerChannels, delegatedChannels: delegatedChannels}
+	if len(delegatedChannels) != 0 || proofFile != "" {
+		if !filepath.IsAbs(proofFile) || len(delegatedChannels) == 0 {
+			return errors.New("delegated conversation federation requires its own absolute key file and a channel allowlist")
+		}
+		seed, err := readClaudeConversationFederationKey(proofFile)
+		if err != nil {
+			return err
+		}
+		if hmac.Equal(key, seed) {
+			return errors.New("delegated conversation federation requires a separate signing key")
+		}
+		federation.proofKey = ed25519.NewKeyFromSeed(seed)
+	}
+	claudeConversationSubjects = federation
 	return nil
+}
+
+func readClaudeConversationFederationKey(file string) ([]byte, error) {
+	info, err := os.Lstat(file)
+	if err != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
+		return nil, errors.New("conversation federation key must be an owner-private regular file")
+	}
+	open, err := os.Open(file)
+	if err != nil {
+		return nil, errors.New("conversation federation key is unavailable")
+	}
+	defer open.Close()
+	opened, err := open.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return nil, errors.New("conversation federation key changed during startup")
+	}
+	raw, err := io.ReadAll(io.LimitReader(open, 67))
+	if err != nil || len(raw) > 66 {
+		return nil, errors.New("conversation federation key is unavailable")
+	}
+	key, err := hex.DecodeString(strings.TrimSpace(string(raw)))
+	if err != nil || len(key) != sha256.Size {
+		return nil, errors.New("conversation federation key must contain 32 hex-encoded bytes")
+	}
+	return key, nil
 }
 
 func parseClaudeConversationChannels(raw string) (map[int]bool, error) {
@@ -106,17 +137,25 @@ func (s *claudeConversationFederation) signature(value string) string {
 
 func StampClaudeConversationSubject(c *gin.Context, req *http.Request, channelID, userID int, claude *dto.ClaudeRequest) error {
 	caller := c.Request.Header
-	headerOnly := claude != nil && len(claudeCallerSessionIDs(caller)) != 0 && !hasClaudeConversationMetadata(claude.Metadata)
+	var metadata claudeConversationMetadata
+	if claude != nil {
+		metadata = parseClaudeConversationMetadata(claude.Metadata)
+	}
+	headerOnly := claude != nil && len(claudeCallerSessionIDs(caller)) != 0 && metadata.id == ""
 	c.Set(claudeHeaderSessionContext, headerOnly)
-	return claudeConversationSubjects.stamp(req, caller, channelID, userID, headerOnly, time.Now())
+	return claudeConversationSubjects.stamp(req, caller, channelID, userID, headerOnly, time.Now(), metadata)
+}
+
+func (s *claudeConversationFederation) signsAllSessions(channelID int) bool {
+	return s.channels[channelID] || s.delegatedChannels[channelID]
 }
 
 func (s *claudeConversationFederation) applies(method, path string, channelID int, headerOnly bool) bool {
-	return s != nil && (s.channels[channelID] || headerOnly && s.headerSessionChannels[channelID]) &&
+	return s != nil && (s.signsAllSessions(channelID) || headerOnly && s.headerSessionChannels[channelID]) &&
 		method == http.MethodPost && strings.HasSuffix(path, "/v1/messages")
 }
 
-func (s *claudeConversationFederation) stamp(req *http.Request, caller http.Header, channelID, userID int, headerOnly bool, now time.Time) error {
+func (s *claudeConversationFederation) stamp(req *http.Request, caller http.Header, channelID, userID int, headerOnly bool, now time.Time, metadata claudeConversationMetadata) error {
 	// Request passthrough and overrides cannot supply the router's reserved assertion.
 	req.Header.Del(claudeConversationSubjectHeader)
 	req.Header.Del(claudeConversationParentHeader)
@@ -142,12 +181,13 @@ func (s *claudeConversationFederation) stamp(req *http.Request, caller http.Head
 	// A different account or upstream key can serve the next turn. The scoped
 	// subject is independent of channel; each signed assertion binds its hop.
 	subject := s.signature("owner\x00" + strconv.Itoa(userID))
-	assertion := "v1." + subject + "." + strconv.FormatInt(now.Add(time.Minute).Unix(), 10)
 	hop := sha256.Sum256([]byte(credential))
 	// Keep an explicit caller ID across enrolled channel retries. sudoapi
 	// validates its cardinality and checks it against body metadata.
 	if len(ids) != 0 {
 		req.Header[http.CanonicalHeaderKey(claudeSessionIDHeader)] = slices.Clone(ids)
+	} else if s.delegatedChannels[channelID] {
+		req.Header.Del(claudeSessionIDHeader)
 	}
 	// Claude Code uses the parent session for routing and identifies each
 	// subagent separately. Replace any channel-provided values on enrolled hops.
@@ -163,7 +203,26 @@ func (s *claudeConversationFederation) stamp(req *http.Request, caller http.Head
 	if parent := claudeParentSession(caller); parent != "" {
 		req.Header.Set(claudeConversationParentHeader, parent)
 	}
-	req.Header.Set(claudeConversationSubjectHeader, assertion+"."+s.signature(assertion+"."+hex.EncodeToString(hop[:])))
+	hopHash := hex.EncodeToString(hop[:])
+	var assertion string
+	if s.delegatedChannels[channelID] {
+		session, parent, err := delegatedClaudeConversation(req.Header, metadata)
+		if err != nil {
+			return err
+		}
+		if session == "" {
+			return nil
+		}
+		assertion, err = signDelegatedClaudeConversation(s.proofKey, subject, hopHash,
+			now.Add(claudeRouterProofLifetime).Unix(), session, parent)
+		if err != nil {
+			return err
+		}
+	} else {
+		unsigned := "v1." + subject + "." + strconv.FormatInt(now.Add(time.Minute).Unix(), 10)
+		assertion = unsigned + "." + s.signature(unsigned+"."+hopHash)
+	}
+	req.Header.Set(claudeConversationSubjectHeader, assertion)
 	req.Header.Set(claudeConversationAccountingModeHeader, claudeConversationAccountingMode)
 	return nil
 }
