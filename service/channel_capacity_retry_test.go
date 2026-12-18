@@ -485,3 +485,80 @@ func TestCheckpointUnavailableBeforeReplyOnOrdinaryMessagesChannel(t *testing.T)
 		})
 	}
 }
+
+func TestSignedStorageAdmissionRetryAfterTransportPrelude(t *testing.T) {
+	const group, modelName = "team", "claude-storage-admission-fixture"
+	db := setupChannelSelectAutoGroupsTest(t)
+	for _, id := range []int{461, 462, 463, 464} {
+		createChannelSelectAutoGroupsChannel(t, db, id, group, modelName)
+	}
+	model.InitChannelCache()
+	previous := claudeConversationSubjects
+	claudeConversationSubjects = &claudeConversationFederation{channels: map[int]bool{461: true, 462: true, 463: true}}
+	t.Cleanup(func() { claudeConversationSubjects = previous })
+
+	for _, tc := range []struct {
+		name, disposition, scheme string
+		unsigned, stale, output   bool
+		want                      bool
+	}{
+		{name: "signed admission", disposition: "admission_refused", scheme: "https", want: true},
+		{name: "unmarked storage failure", scheme: "https"},
+		{name: "unsigned response", disposition: "admission_refused", scheme: "https", unsigned: true},
+		{name: "insecure hop", disposition: "admission_refused", scheme: "http"},
+		{name: "previous attempt's disposition", disposition: "admission_refused", scheme: "https", stale: true},
+		{name: "assistant already started", disposition: "admission_refused", scheme: "https", output: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			common.TrackSSEPrelude(c)
+			c.Header("Content-Type", "text/event-stream")
+			require.NoError(t, common.WriteSSEPrelude(c, ": PING\n\n"))
+			p := &RetryParam{Ctx: c, TokenGroup: group, ModelName: modelName, RequestPath: "/v1/messages"}
+			rateLimited := types.WithClaudeError(types.ClaudeError{Type: "upstream_rate_limit"}, http.StatusTooManyRequests)
+			require.True(t, CanRetryAfterClaudePrelude(c, rateLimited))
+			p.RecordChannelFailure(c, rateLimited, 461)
+
+			makeResponse := func() *http.Response {
+				request := httptest.NewRequest(http.MethodPost, tc.scheme+"://worker.example/v1/messages", nil)
+				request.Header.Set(claudeConversationAccountingModeHeader, claudeConversationAccountingMode)
+				if !tc.unsigned {
+					request.Header.Set(claudeConversationSubjectHeader, "fixture signed outgoing assertion")
+				}
+				return &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Request:    request,
+					Header:     make(http.Header),
+					Body: io.NopCloser(strings.NewReader(
+						`{"type":"error","error":{"type":"conversation_store_unavailable","message":"The SDK conversation store is temporarily unavailable"}}`)),
+				}
+			}
+			response := makeResponse()
+			if tc.disposition != "" {
+				response.Header.Set(claudeConversationAccountingHeader, tc.disposition)
+			}
+			refusal := RelayErrorHandler(c.Request.Context(), response, false)
+			RecordClaudeAdmissionRefusal(c, response, refusal)
+			require.Empty(t, response.Header.Values(claudeConversationAccountingHeader))
+			if tc.stale {
+				refusal = RelayErrorHandler(c.Request.Context(), makeResponse(), false)
+			}
+			if tc.output {
+				_, err := c.Writer.WriteString("event: message_start\n\n")
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.want, CanRetryAfterClaudePrelude(c, refusal))
+			p.RecordChannelFailure(c, refusal, 462)
+			if !tc.want {
+				require.Equal(t, []int{461}, p.ExhaustedChannels)
+				return
+			}
+			require.Equal(t, []int{461, 462}, p.ExhaustedChannels)
+			next, _, err := CacheGetRandomSatisfiedChannel(p)
+			require.NoError(t, err)
+			require.NotNil(t, next)
+			require.Equal(t, 463, next.Id)
+		})
+	}
+}

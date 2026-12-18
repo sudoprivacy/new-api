@@ -199,6 +199,10 @@ func AcceptsClaudeCommittedReplyEvent(resp *http.Response) bool {
 }
 
 func isAuthenticatedClaudeReply(resp *http.Response) bool {
-	return resp != nil && resp.StatusCode == http.StatusOK && resp.Request != nil && resp.Request.URL != nil &&
+	return isAuthenticatedClaudeHop(resp) && resp.StatusCode == http.StatusOK
+}
+
+func isAuthenticatedClaudeHop(resp *http.Response) bool {
+	return resp != nil && resp.Request != nil && resp.Request.URL != nil &&
 		resp.Request.URL.Scheme == "https" && resp.Request.Header.Get(claudeConversationSubjectHeader) != ""
 }
