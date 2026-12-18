@@ -22,29 +22,60 @@ func claudeCallerSessionIDs(headers http.Header) []string {
 
 var claudeLegacyConversationMetadata = regexp.MustCompile(`^user_[a-fA-F0-9]{64}_account_[a-fA-F0-9-]*_session_[a-fA-F0-9-]{36}$`)
 
-// A metadata envelope can contain a user label without naming a conversation.
-// Detect SudoAPI's supported Claude metadata shapes to preserve channel policy.
-// SudoAPI still validates the identifier and rejects conflicting inputs.
-func hasClaudeConversationMetadata(metadata []byte) bool {
+type claudeConversationMetadata struct {
+	id       string
+	explicit bool
+}
+
+func parseClaudeConversationMetadata(metadata []byte) claudeConversationMetadata {
 	if len(metadata) == 0 {
-		return false
+		return claudeConversationMetadata{}
 	}
 	var envelope struct {
 		UserID string `json:"user_id"`
 	}
 	if common.Unmarshal(metadata, &envelope) != nil || envelope.UserID == "" {
-		return false
+		return claudeConversationMetadata{}
 	}
-	if id, err := uuid.Parse(envelope.UserID); err == nil {
-		return id != uuid.Nil
+	if id := canonicalClaudeConversationID(envelope.UserID, false); id != "" {
+		return claudeConversationMetadata{id: id}
 	}
 	userID := strings.TrimSpace(envelope.UserID)
 	if strings.HasPrefix(userID, "{") {
 		var identity struct {
 			DeviceID  string `json:"device_id"`
+			AccountID string `json:"account_uuid"`
 			SessionID string `json:"session_id"`
 		}
-		return common.UnmarshalJsonStr(userID, &identity) == nil && identity.DeviceID != "" && identity.SessionID != ""
+		if common.UnmarshalJsonStr(userID, &identity) == nil && identity.DeviceID != "" && identity.SessionID != "" {
+			return claudeConversationMetadata{id: identity.SessionID, explicit: true}
+		}
 	}
-	return claudeLegacyConversationMetadata.MatchString(userID)
+	if claudeLegacyConversationMetadata.MatchString(userID) {
+		return claudeConversationMetadata{id: userID[len(userID)-36:], explicit: true}
+	}
+	return claudeConversationMetadata{}
+}
+
+// A metadata envelope can contain a user label without naming a conversation.
+func hasClaudeConversationMetadata(metadata []byte) bool {
+	return parseClaudeConversationMetadata(metadata).id != ""
+}
+
+func canonicalClaudeConversationID(value string, explicit bool) string {
+	if id, err := uuid.Parse(value); err == nil {
+		if id == uuid.Nil {
+			return ""
+		}
+		return id.String()
+	}
+	if !explicit || value == "" || len(value) > 256 {
+		return ""
+	}
+	for _, ch := range value {
+		if ch < 0x21 || ch > 0x7e {
+			return ""
+		}
+	}
+	return value
 }
