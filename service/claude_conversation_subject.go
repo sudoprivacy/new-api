@@ -203,7 +203,6 @@ func (s *claudeConversationFederation) stamp(req *http.Request, caller http.Head
 	if parent := claudeParentSession(caller); parent != "" {
 		req.Header.Set(claudeConversationParentHeader, parent)
 	}
-	expires := now.Add(time.Minute).Unix()
 	hopHash := hex.EncodeToString(hop[:])
 	var assertion string
 	if s.delegatedChannels[channelID] {
@@ -214,12 +213,13 @@ func (s *claudeConversationFederation) stamp(req *http.Request, caller http.Head
 		if session == "" {
 			return nil
 		}
-		assertion, err = signDelegatedClaudeConversation(s.proofKey, subject, hopHash, expires, session, parent)
+		assertion, err = signDelegatedClaudeConversation(s.proofKey, subject, hopHash,
+			now.Add(claudeRouterProofLifetime).Unix(), session, parent)
 		if err != nil {
 			return err
 		}
 	} else {
-		unsigned := "v1." + subject + "." + strconv.FormatInt(expires, 10)
+		unsigned := "v1." + subject + "." + strconv.FormatInt(now.Add(time.Minute).Unix(), 10)
 		assertion = unsigned + "." + s.signature(unsigned+"."+hopHash)
 	}
 	req.Header.Set(claudeConversationSubjectHeader, assertion)

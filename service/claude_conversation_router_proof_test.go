@@ -57,12 +57,12 @@ func TestDelegatedClaudeConversationKeepsOwnerAndBindsExactHop(t *testing.T) {
 	var fields []any
 	require.NoError(t, json.Unmarshal(payload, &fields))
 	hop := sha256.Sum256([]byte("fixture-first-channel"))
-	require.Equal(t, []any{legacy[1], hex.EncodeToString(hop[:]), float64(1796900060), "fixture-session", "fork-parent"}, fields)
+	require.Equal(t, []any{legacy[1], hex.EncodeToString(hop[:]), float64(1796900300), "fixture-session", "fork-parent"}, fields)
 	require.NotEqual(t, proof, stamp(13, "fixture-second-channel").Header.Get(claudeConversationSubjectHeader))
 
 	caller.Set("X-Claude-Code-Agent-Id", "agent-2")
 	caller.Set("X-Claude-Code-Parent-Agent-Id", "agent-1")
-	const gatewayVector = "v2.WyI1NmU0ZDJhZThlZDk0ZGVmNTFjMjcwYjcwNDk5N2I3OTM2N2VkOWYzZjNiZWYyYzAwOTczOGRkNzk4NWZiZjMxIiwiZjNjMmE3MzM1ZTMwMzIyZDdlY2JiMDNiMjA3NTYwMjg2MzZkMmZjOGRlMjQxNDY0NWZkZGVlMDJmMmY4YzQ2NSIsMTc5NjkwMDA2MCwiZml4dHVyZS1zZXNzaW9uXHUwMDAwYWdlbnQtMiIsImZpeHR1cmUtc2Vzc2lvblx1MDAwMGFnZW50LTEiXQ.AAivs8IbXdNSob9wjeIvyLsXssLtF42yibVDldT4pv4hSYI0b7XojTr7S14JIlACM3Up_3YfO8QGFoFUZKQOCA"
+	const gatewayVector = "v2.WyI1NmU0ZDJhZThlZDk0ZGVmNTFjMjcwYjcwNDk5N2I3OTM2N2VkOWYzZjNiZWYyYzAwOTczOGRkNzk4NWZiZjMxIiwiZjNjMmE3MzM1ZTMwMzIyZDdlY2JiMDNiMjA3NTYwMjg2MzZkMmZjOGRlMjQxNDY0NWZkZGVlMDJmMmY4YzQ2NSIsMTc5NjkwMDMwMCwiZml4dHVyZS1zZXNzaW9uXHUwMDAwYWdlbnQtMiIsImZpeHR1cmUtc2Vzc2lvblx1MDAwMGFnZW50LTEiXQ.7O-cK0M90zO_yvkfdUBf6wWkJW41PlkszS-IARkqMEA92XHQd61x3fv8HkinkbS_yOzbLiKU9XhD--zkEt0ACw"
 	require.Equal(t, gatewayVector, stamp(12, "fixture-first-channel").Header.Get(claudeConversationSubjectHeader))
 }
 

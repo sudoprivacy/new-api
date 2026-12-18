@@ -8,11 +8,16 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
 const claudeRouterProofDomain = "sudoapi-checkpoint-router\x00"
+
+// The upstream may wait in both the user and sticky-account queues before the
+// worker opens the checkpoint. The proof is consumed at that opening.
+const claudeRouterProofLifetime = 5 * time.Minute
 
 // The private proof names the exact session and optional prefix that the
 // selected gateway may open. It carries neither a session key nor a transcript.
