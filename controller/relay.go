@@ -328,6 +328,10 @@ func writeRelayError(c *gin.Context, format types.RelayFormat, apiError *types.N
 	}
 	// SetEventStreamHeaders may have run without writing the first heartbeat.
 	// Preserve the upstream HTTP status and JSON error in that case.
+	if format == types.RelayFormatClaude {
+		// sudoapi: Preserve retry guidance on the final Claude HTTP error.
+		service.WriteClaudeRetryHeaders(c, apiError)
+	}
 	c.Header("Content-Type", "application/json; charset=utf-8")
 	c.Writer.Header().Del("Transfer-Encoding")
 	c.JSON(apiError.StatusCode, payload)
