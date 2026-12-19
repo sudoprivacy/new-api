@@ -28,6 +28,15 @@ func RecordClaudeAdmissionRefusal(c *gin.Context, resp *http.Response, err *type
 	}
 }
 
+// RecordClaudeStreamAdmissionRefusal binds the private error to this attempt.
+// A keepalive can commit HTTP headers before the upstream admits the turn.
+func RecordClaudeStreamAdmissionRefusal(c *gin.Context, resp *http.Response, err *types.NewAPIError) {
+	if AcceptsClaudeAccountingEvents(resp) && isClaudeConversationStoreUnavailable(err) &&
+		(!c.Writer.Written() || common.HasOnlySSEPrelude(c)) {
+		c.Set(claudeAdmissionRefusalContext, err)
+	}
+}
+
 // RecordChannelFailure keeps the public failure separate from each attempt's
 // audit and the evidence required by the reset coordinator. The return
 // value allows a header-only session rejected before admission to try a signed channel.

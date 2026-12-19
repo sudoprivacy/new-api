@@ -253,7 +253,7 @@ func TakeClaudeCommittedReply(resp *http.Response) bool {
 	return len(values) == 1 && values[0] == "committed_reply" && isAuthenticatedClaudeReply(resp)
 }
 
-func AcceptsClaudeCommittedReplyEvent(resp *http.Response) bool {
+func AcceptsClaudeAccountingEvents(resp *http.Response) bool {
 	return isAuthenticatedClaudeReply(resp) && resp.Request.Header.Get(claudeConversationAccountingModeHeader) == claudeConversationAccountingMode
 }
 

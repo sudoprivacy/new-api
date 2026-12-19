@@ -202,7 +202,7 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 			return
 		}
 		if frame.Type == service.ClaudeCommittedReplyEvent {
-			if messageStarted || claudeInfo.Usage.CommittedReply || !service.AcceptsClaudeCommittedReplyEvent(resp) ||
+			if messageStarted || claudeInfo.Usage.CommittedReply || !service.AcceptsClaudeAccountingEvents(resp) ||
 				(c.Writer.Written() && !common.HasOnlySSEPrelude(c)) {
 				err = types.NewError(errors.New("invalid private Claude accounting event"), types.ErrorCodeBadResponseBody, types.ErrOptionWithSkipRetry())
 				sr.Stop(err)
@@ -213,6 +213,10 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		}
 		err = handleStreamFrame(c, info, claudeInfo, data, &frame)
 		if err != nil {
+			if !messageStarted && !claudeInfo.Usage.CommittedReply && frame.Type == "error" &&
+				gjson.Get(data, "sudoapi_admission_refused").Type == gjson.True {
+				service.RecordClaudeStreamAdmissionRefusal(c, resp, err)
+			}
 			sr.Stop(err)
 			return
 		}
