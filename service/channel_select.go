@@ -19,10 +19,22 @@ type RetryParam struct {
 	Retry        *int
 	resetNextTry bool
 
-	ExhaustedChannels   []int
-	NonCapacityFailure  bool
-	coordinatedBindings map[int]string
-	TerminalError       *types.NewAPIError
+	ExhaustedChannels       []int
+	NonCapacityFailure      bool
+	coordinatedBindings     map[int]string
+	TerminalError           *types.NewAPIError
+	nativeAdmissionRefusals int
+}
+
+// RelayRetryIndex counts dispatches for request overrides even when a native
+// scheduler refused a previous dispatch before selecting an account.
+func (p *RetryParam) RelayRetryIndex() int {
+	return p.GetRetry() + p.nativeAdmissionRefusals
+}
+
+func (p *RetryParam) KeepRetryAfterNativeAdmission() {
+	p.nativeAdmissionRefusals++
+	p.ResetRetryNextTry()
 }
 
 func (p *RetryParam) GetRetry() int {
