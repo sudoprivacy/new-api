@@ -1,4 +1,4 @@
-// sudoapi: Preserve retry guidance on the final Claude HTTP error.
+// sudoapi: Preserve retry guidance on final Claude errors.
 
 package service
 
@@ -53,20 +53,46 @@ func WriteClaudeRetryHeaders(c *gin.Context, apiError *types.NewAPIError) {
 	if c.Writer.Written() {
 		return
 	}
+	retryAfter, shouldRetry := claudeRetryGuidance(c, apiError)
+	if retryAfter != nil {
+		c.Header("Retry-After", strconv.FormatUint(*retryAfter, 10))
+	}
+	if shouldRetry != nil {
+		c.Header("X-Should-Retry", strconv.FormatBool(*shouldRetry))
+	}
+}
+
+// ClaudeTerminalStreamError carries the selected attempt's guidance after a
+// keepalive has already committed the HTTP headers.
+func ClaudeTerminalStreamError(c *gin.Context, apiError *types.NewAPIError) gin.H {
+	detail := apiError.ToClaudeError()
+	payload := gin.H{"type": detail.Type, "message": detail.Message, "code": apiError.StatusCode}
+	retryAfter, shouldRetry := claudeRetryGuidance(c, apiError)
+	if retryAfter != nil {
+		payload["retry_after"] = *retryAfter
+	}
+	if shouldRetry != nil {
+		payload["should_retry"] = *shouldRetry
+	}
+	return payload
+}
+
+func claudeRetryGuidance(c *gin.Context, apiError *types.NewAPIError) (*uint64, *bool) {
 	value, _ := c.Get(claudeRetryHeadersContext)
 	recorded, _ := value.(map[*types.NewAPIError]claudeRetryHeaders)
 	hints := recorded[apiError]
-	if hints.retryAfter != "" {
-		if _, err := strconv.ParseUint(hints.retryAfter, 10, 64); err == nil {
-			c.Header("Retry-After", hints.retryAfter)
-		} else if retryAt, err := http.ParseTime(hints.retryAfter); err == nil {
-			// Claude Code requires seconds. Convert the absolute date when
-			// writing so time spent on other attempts is not added to the wait.
-			seconds := max(0, retryAt.Unix()-time.Now().Unix())
-			c.Header("Retry-After", strconv.FormatInt(seconds, 10))
-		}
+	var retryAfter *uint64
+	if seconds, err := strconv.ParseUint(hints.retryAfter, 10, 64); err == nil {
+		retryAfter = &seconds
+	} else if retryAt, err := http.ParseTime(hints.retryAfter); err == nil {
+		// Convert the deadline at delivery to account for time on other channels.
+		seconds := uint64(max(0, retryAt.Unix()-time.Now().Unix()))
+		retryAfter = &seconds
 	}
+	var shouldRetry *bool
 	if hints.shouldRetry != "" {
-		c.Header("X-Should-Retry", hints.shouldRetry)
+		retry := hints.shouldRetry == "true"
+		shouldRetry = &retry
 	}
+	return retryAfter, shouldRetry
 }
