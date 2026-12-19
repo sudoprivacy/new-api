@@ -197,7 +197,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	defer func() { capacity.Finish(nil, false, false) }()
 relayAttempts:
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
-		relayInfo.RetryIndex = retryParam.GetRetry()
+		relayInfo.RetryIndex = retryParam.RelayRetryIndex()
 		channel, selectedCapacity, channelErr := channelWithNativeCapacity(c, relayInfo, retryParam)
 		capacity = selectedCapacity
 		if channelErr != nil {
@@ -264,9 +264,8 @@ relayAttempts:
 
 		processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError)
 
-		// sudoapi: Retry explicit admission failures against remaining authorized channels.
-		retrySignedSession := retryParam.RecordChannelFailure(c, newAPIError, channel.Id)
-		if !shouldRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry(), retrySignedSession) {
+		// sudoapi: Preserve inference retries across verified native admission refusals.
+		if !retryAfterRelayFailure(c, retryParam, newAPIError, channel.Id) {
 			break
 		}
 	}

@@ -16,6 +16,24 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// Local admission failures can advance to another managed channel without
+// spending an inference retry. Ordinary retry and response boundaries still apply.
+func retryAfterRelayFailure(c *gin.Context, p *service.RetryParam, failure *types.NewAPIError, channelID int) bool {
+	admissionOnly := common.RetryTimes > 0 && p.IsNewManagedClaudeCapacityRefusal(failure, channelID)
+	retrySignedSession := p.RecordChannelFailure(c, failure, channelID)
+	remaining := common.RetryTimes - p.GetRetry()
+	if admissionOnly {
+		remaining = max(remaining, 1)
+	}
+	if !shouldRetry(c, failure, remaining, retrySignedSession) {
+		return false
+	}
+	if admissionOnly {
+		p.KeepRetryAfterNativeAdmission()
+	}
+	return true
+}
+
 // Start with the channel chosen through ordinary affinity and access checks.
 // A cooldown may narrow that choice to the same resolved group and path.
 func channelWithNativeCapacity(c *gin.Context, info *relaycommon.RelayInfo, p *service.RetryParam) (*model.Channel, *service.NativeCapacityAttempt, *types.NewAPIError) {
