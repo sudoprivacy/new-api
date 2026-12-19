@@ -500,9 +500,14 @@ func TestSignedStorageAdmissionRetryAfterTransportPrelude(t *testing.T) {
 	for _, tc := range []struct {
 		name, disposition, scheme string
 		unsigned, stale, output   bool
+		stream                    bool
 		want                      bool
 	}{
 		{name: "signed admission", disposition: "admission_refused", scheme: "https", want: true},
+		{name: "signed admission after a prelude", disposition: "admission_refused", scheme: "https", stream: true, want: true},
+		{name: "unsigned stream error", disposition: "admission_refused", scheme: "https", stream: true, unsigned: true},
+		{name: "stream after assistant output", disposition: "admission_refused", scheme: "https", stream: true, output: true},
+		{name: "unmarked stream failure", scheme: "https", stream: true},
 		{name: "unmarked storage failure", scheme: "https"},
 		{name: "unsigned response", disposition: "admission_refused", scheme: "https", unsigned: true},
 		{name: "insecure hop", disposition: "admission_refused", scheme: "http"},
@@ -535,7 +540,7 @@ func TestSignedStorageAdmissionRetryAfterTransportPrelude(t *testing.T) {
 				}
 			}
 			response := makeResponse()
-			if tc.disposition != "" {
+			if tc.disposition != "" && !tc.stream {
 				response.Header.Set(claudeConversationAccountingHeader, tc.disposition)
 			}
 			refusal := RelayErrorHandler(c.Request.Context(), response, false)
@@ -547,6 +552,10 @@ func TestSignedStorageAdmissionRetryAfterTransportPrelude(t *testing.T) {
 			if tc.output {
 				_, err := c.Writer.WriteString("event: message_start\n\n")
 				require.NoError(t, err)
+			}
+			if tc.stream && tc.disposition == "admission_refused" {
+				response.StatusCode = http.StatusOK
+				RecordClaudeStreamAdmissionRefusal(c, response, refusal)
 			}
 			require.Equal(t, tc.want, CanRetryAfterClaudePrelude(c, refusal))
 			p.RecordChannelFailure(c, refusal, 462)

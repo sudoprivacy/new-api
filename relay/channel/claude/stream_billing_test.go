@@ -365,3 +365,34 @@ func TestClaudeCommittedReplyEventAfterProgress(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeStoreAdmissionErrorPreservesStatusWithoutForwardingPrivateMetadata(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+
+	for _, started := range []bool{false, true} {
+		out := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(out)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		common.TrackSSEPrelude(c)
+		upstream := httptest.NewRequest(http.MethodPost, "https://site.test/v1/messages", nil)
+		upstream.Header.Set("X-Sudoapi-Accounting-Mode", "sse-v1")
+		upstream.Header.Set("X-Sudorouter-Conversation-Subject", "fixture signed by the relay")
+		frames := []string{`data: {"type":"ping"}`}
+		if started {
+			frames = append(frames, `data: {"type":"message_start","message":{"id":"msg_fixture","model":"claude-example","usage":{"input_tokens":4,"output_tokens":0}}}`)
+		}
+		frames = append(frames, `data: {"type":"error","sudoapi_admission_refused":true,"error":{"type":"conversation_store_unavailable","message":"checkpoint unavailable","code":503}}`)
+		response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Request: upstream,
+			Body: io.NopCloser(strings.NewReader(strings.Join(frames, "\n\n") + "\n\n"))}
+		info := &relaycommon.RelayInfo{DisablePing: true, RelayFormat: types.RelayFormatClaude,
+			ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-example"}}
+		usage, failure := ClaudeStreamHandler(c, response, info)
+		require.Nil(t, usage)
+		require.NotNil(t, failure)
+		require.Equal(t, http.StatusServiceUnavailable, failure.StatusCode)
+		require.Equal(t, started, types.IsSkipRetryError(failure))
+		require.NotContains(t, out.Body.String(), "sudoapi_admission_refused")
+	}
+}
