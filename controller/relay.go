@@ -302,11 +302,12 @@ func writeRelayError(c *gin.Context, format types.RelayFormat, apiError *types.N
 	streaming := c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream")
 	var payload gin.H
 	if format == types.RelayFormatClaude {
-		detail := apiError.ToClaudeError()
-		payload = gin.H{"type": "error", "error": detail}
-		// sudoapi: After a heartbeat, HTTP 200 is committed. Convey the status in the terminal event.
+		payload = gin.H{"type": "error"}
+		// sudoapi: Preserve retry guidance on final Claude errors.
 		if streaming {
-			payload["error"] = gin.H{"type": detail.Type, "message": detail.Message, "code": apiError.StatusCode}
+			payload["error"] = service.ClaudeTerminalStreamError(c, apiError)
+		} else {
+			payload["error"] = apiError.ToClaudeError()
 		}
 	} else {
 		payload = gin.H{"error": apiError.ToOpenAIError()}

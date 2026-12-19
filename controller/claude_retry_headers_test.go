@@ -1,4 +1,4 @@
-// sudoapi: Preserve retry guidance on the final Claude HTTP error.
+// sudoapi: Preserve retry guidance on final Claude errors.
 
 package controller
 
@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestClaudeTerminalHTTPErrorPreservesSelectedRetryHeaders(t *testing.T) {
+func TestClaudeTerminalErrorPreservesSelectedRetryGuidance(t *testing.T) {
 	const expiredRetryDate = "Sun, 06 Nov 1994 08:49:37 GMT"
 	retryAt := time.Now().UTC().Truncate(time.Second).Add(time.Minute)
 	for _, tc := range []struct {
@@ -32,6 +32,7 @@ func TestClaudeTerminalHTTPErrorPreservesSelectedRetryHeaders(t *testing.T) {
 		retryAfter    string
 		retryAt       time.Time
 		shouldRetry   string
+		streamError   string
 	}{
 		{
 			name: "final upstream hint", format: types.RelayFormatClaude,
@@ -66,8 +67,21 @@ func TestClaudeTerminalHTTPErrorPreservesSelectedRetryHeaders(t *testing.T) {
 		},
 		{
 			name: "committed Claude stream", format: types.RelayFormatClaude, committed: true,
-			headers: http.Header{"Retry-After": {"17"}, "X-Should-Retry": {"false"}},
-			status:  http.StatusOK,
+			headers:     http.Header{"Retry-After": {"17"}, "X-Should-Retry": {"false"}},
+			status:      http.StatusOK,
+			streamError: `{"type":"error","error":{"type":"api_error","message":"fixture failure","code":503,"retry_after":17,"should_retry":false}}`,
+		},
+		{
+			name: "committed stream uses selected earlier attempt", format: types.RelayFormatClaude, committed: true,
+			headers:     http.Header{"Retry-After": {"17"}, "X-Should-Retry": {"false"}},
+			keepEarlier: true, status: http.StatusOK,
+			streamError: `{"type":"error","error":{"type":"api_error","message":"fixture failure","code":429,"retry_after":0,"should_retry":true}}`,
+		},
+		{
+			name: "committed stream status override", format: types.RelayFormatClaude, committed: true,
+			headers:       http.Header{"Retry-After": {"17"}, "X-Should-Retry": {"false"}},
+			statusMapping: `{"503":"400"}`, status: http.StatusOK,
+			streamError: `{"type":"error","error":{"type":"api_error","message":"fixture failure","code":400}}`,
 		},
 		{
 			name: "other downstream format", format: types.RelayFormatOpenAI,
@@ -121,6 +135,11 @@ func TestClaudeTerminalHTTPErrorPreservesSelectedRetryHeaders(t *testing.T) {
 			require.Equal(t, tc.shouldRetry, response.Header.Get("X-Should-Retry"))
 			require.Empty(t, response.Header.Get("Set-Cookie"))
 			require.Contains(t, out.Body.String(), "fixture failure")
+			if tc.committed {
+				_, data, hasEvent := strings.Cut(out.Body.String(), "data:")
+				require.True(t, hasEvent)
+				require.JSONEq(t, tc.streamError, data)
+			}
 		})
 	}
 }
