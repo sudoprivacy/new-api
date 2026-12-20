@@ -1,0 +1,8 @@
+// sudoapi: Buffered Claude origin response transport.
+{
+  "name": "sudorouter-buffered-claude-response",
+  "main": "claude_buffered_response.mjs",
+  "compatibility_date": "2026-12-17",
+  "workers_dev": false,
+  "preview_urls": false
+}
