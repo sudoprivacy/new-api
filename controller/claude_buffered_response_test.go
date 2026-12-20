@@ -8,6 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +23,8 @@ import (
 )
 
 func TestClaudeBufferedTransportConsumesOnlyAuthenticatedNegotiation(t *testing.T) {
+	t.Cleanup(func() { claudeBufferedTransportToken = "" })
+	t.Setenv(claudeBufferedTransportTokenEnv+"_FILE", "")
 	for _, trial := range []struct {
 		name        string
 		token       string
@@ -33,6 +38,7 @@ func TestClaudeBufferedTransportConsumesOnlyAuthenticatedNegotiation(t *testing.
 	} {
 		t.Run(trial.name, func(t *testing.T) {
 			t.Setenv(claudeBufferedTransportTokenEnv, trial.token)
+			require.NoError(t, InitClaudeBufferedTransport())
 			header := http.Header{"Authorization": {"Bearer caller-value"}}
 			header.Set(claudeBufferedTransportHeader, claudeBufferedTransportVersion)
 			for _, credential := range trial.credentials {
@@ -42,6 +48,33 @@ func TestClaudeBufferedTransportConsumesOnlyAuthenticatedNegotiation(t *testing.
 			require.Equal(t, http.Header{"Authorization": {"Bearer caller-value"}}, header)
 		})
 	}
+}
+
+func TestClaudeBufferedTransportReadsPrivateCredentialAtStartup(t *testing.T) {
+	t.Cleanup(func() { claudeBufferedTransportToken = "" })
+	t.Setenv(claudeBufferedTransportTokenEnv, "")
+	path := filepath.Join(t.TempDir(), "origin-token")
+	t.Setenv(claudeBufferedTransportTokenEnv+"_FILE", path)
+	require.Error(t, InitClaudeBufferedTransport())
+	require.NoError(t, os.WriteFile(path, []byte("mounted-fixture\n"), 0600))
+	require.NoError(t, InitClaudeBufferedTransport())
+	require.NoError(t, os.Remove(path))
+	header := make(http.Header)
+	header.Set(claudeBufferedTransportHeader, claudeBufferedTransportVersion)
+	header.Set(claudeBufferedAuthorizationHeader, "mounted-fixture")
+	require.True(t, takeClaudeBufferedTransport(header))
+	require.Empty(t, header)
+
+	require.NoError(t, os.WriteFile(path, []byte("bad\nsecond\n"), 0600))
+	require.Error(t, InitClaudeBufferedTransport())
+	if runtime.GOOS != "windows" {
+		require.NoError(t, os.WriteFile(path, []byte("mounted-fixture"), 0600))
+		require.NoError(t, os.Chmod(path, 0644))
+		require.Error(t, InitClaudeBufferedTransport())
+		require.NoError(t, os.Chmod(path, 0600))
+	}
+	t.Setenv(claudeBufferedTransportTokenEnv, "env-fixture")
+	require.Error(t, InitClaudeBufferedTransport())
 }
 
 func TestClaudeBufferedProgressPreservesRetriesAndTerminalJSON(t *testing.T) {
