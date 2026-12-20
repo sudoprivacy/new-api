@@ -297,6 +297,9 @@ func InitResources() error {
 	if err := service.InitClaudeConversationFederation(); err != nil {
 		return err
 	}
+	if err := controller.InitClaudeBufferedTransport(); err != nil {
+		return err
+	}
 
 	logger.SetupLogger()
 

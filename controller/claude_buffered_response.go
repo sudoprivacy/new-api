@@ -6,8 +6,11 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"io"
 	"net/http"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -26,13 +29,50 @@ const (
 	claudeBufferedTransportTokenEnv    = "SUDOROUTER_BUFFERED_ORIGIN_TRANSPORT_TOKEN"
 )
 
+var claudeBufferedTransportToken string
+
+// InitClaudeBufferedTransport loads the deployment credential once, before
+// serving requests. An unconfigured origin uses the public response format.
+func InitClaudeBufferedTransport() error {
+	token := os.Getenv(claudeBufferedTransportTokenEnv)
+	if path := os.Getenv(claudeBufferedTransportTokenEnv + "_FILE"); path != "" {
+		if token != "" || !filepath.IsAbs(path) {
+			return errors.New("buffered Claude transport requires a single credential source and an absolute credential file path")
+		}
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
+			return errors.New("buffered Claude transport credential must be an owner-private regular file")
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return errors.New("buffered Claude transport credential could not be read")
+		}
+		defer file.Close()
+		opened, err := file.Stat()
+		if err != nil || !os.SameFile(info, opened) {
+			return errors.New("buffered Claude transport credential file changed during startup")
+		}
+		const maxCredentialFileSize = 1024
+		data, err := io.ReadAll(io.LimitReader(file, maxCredentialFileSize+1))
+		if err != nil || len(data) > maxCredentialFileSize {
+			return errors.New("buffered Claude transport credential could not be read")
+		}
+		token = strings.TrimRight(string(data), "\r\n")
+		if token == "" || strings.IndexFunc(token, func(r rune) bool { return r <= ' ' || r >= 0x7f }) >= 0 {
+			return errors.New("buffered Claude transport credential file must contain one nonempty token")
+		}
+	}
+	claudeBufferedTransportToken = token
+	return nil
+}
+
 func takeClaudeBufferedTransport(headers http.Header) bool {
 	versions := headers.Values(claudeBufferedTransportHeader)
 	credentials := headers.Values(claudeBufferedAuthorizationHeader)
 	headers.Del(claudeBufferedTransportHeader)
 	headers.Del(claudeBufferedAuthorizationHeader)
 
-	token := os.Getenv(claudeBufferedTransportTokenEnv)
+	token := claudeBufferedTransportToken
 	return token != "" && len(versions) == 1 && versions[0] == claudeBufferedTransportVersion &&
 		len(credentials) == 1 && subtle.ConstantTimeCompare([]byte(credentials[0]), []byte(token)) == 1
 }
