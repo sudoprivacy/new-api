@@ -69,6 +69,10 @@ func geminiRelayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewA
 }
 
 func Relay(c *gin.Context, relayFormat types.RelayFormat) {
+	// sudoapi: Preserve all Claude capability header values.
+	if beta := c.Request.Header.Values("Anthropic-Beta"); relayFormat == types.RelayFormatClaude && len(beta) > 1 {
+		c.Request.Header.Set("Anthropic-Beta", strings.Join(beta, ","))
+	}
 
 	requestId := c.GetString(common.RequestIdKey)
 	//group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
