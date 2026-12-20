@@ -23,6 +23,7 @@ type claudeRetryHeaders struct {
 func DecodeClaudeHTTPError(c *gin.Context, response *http.Response, statusMapping string) *types.NewAPIError {
 	apiError := RelayErrorHandler(c.Request.Context(), response, false)
 	RecordClaudeAdmissionRefusal(c, response, apiError)
+	logClaudeSafeguardsNegotiation(c, response, apiError)
 	ResetStatusCode(apiError, statusMapping)
 	if response.StatusCode != apiError.StatusCode || response.StatusCode < 400 || response.StatusCode >= 600 {
 		return apiError
