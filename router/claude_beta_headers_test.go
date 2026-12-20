@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -27,6 +28,10 @@ func TestClaudeMessagesPreserveAutoModeBeta(t *testing.T) {
 	const baseBeta = "claude-code-20250219"
 	const safeguardBeta = "dangerous-tool-use-2026-09-03"
 	const modelName = "claude-sonnet-4-6"
+	previousRatios := ratio_setting.ModelRatio2JSONString()
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"claude-sonnet-4-6":1.5}`))
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(previousRatios)) })
+
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -79,13 +84,14 @@ func TestClaudeMessagesPreserveAutoModeBeta(t *testing.T) {
 	defer gateway.Close()
 	const body = `{"model":"claude-sonnet-4-6","max_tokens":8,"metadata":{"user_id":"safeguard-session"},"messages":[{"role":"user","content":"Fixture task"}],"safeguards":[{"type":"dangerous_tool_use","classifier_context":{}}]}`
 	for _, test := range []struct {
-		name  string
-		betas []string
-		code  int
+		name     string
+		betas    []string
+		code     int
+		response string
 	}{
-		{"separate_field_lines", []string{baseBeta, safeguardBeta}, http.StatusOK},
-		{"combined_field_line", []string{baseBeta + "," + safeguardBeta}, http.StatusOK},
-		{"missing_safeguard_beta", []string{baseBeta}, http.StatusBadRequest},
+		{"separate_field_lines", []string{baseBeta, safeguardBeta}, http.StatusOK, "REVIEWED"},
+		{"combined_field_line", []string{baseBeta + "," + safeguardBeta}, http.StatusOK, "REVIEWED"},
+		{"missing_safeguard_beta", []string{baseBeta}, http.StatusBadRequest, "did not carry the full safeguard capability"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			request, err := http.NewRequest(http.MethodPost, gateway.URL+"/v1/messages", strings.NewReader(body))
@@ -101,6 +107,7 @@ func TestClaudeMessagesPreserveAutoModeBeta(t *testing.T) {
 			result, err := io.ReadAll(response.Body)
 			require.NoError(t, err)
 			require.Equal(t, test.code, response.StatusCode, "%s", result)
+			require.Contains(t, string(result), test.response)
 		})
 	}
 }
