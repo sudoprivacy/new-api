@@ -78,6 +78,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		newAPIError *types.NewAPIError
 		ws          *websocket.Conn
 	)
+	var bufferedResponse *claudeBufferedResponse
+	defer func() {
+		if bufferedResponse != nil {
+			bufferedResponse.finish()
+		}
+	}()
 
 	if relayFormat == types.RelayFormatOpenAIRealtime {
 		var err error
@@ -115,6 +121,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		return
 	}
 
+	bufferedTransport := relayFormat == types.RelayFormatClaude && takeClaudeBufferedTransport(c.Request.Header)
 	relayInfo, err := relaycommon.GenRelayInfo(c, relayFormat, request, ws)
 	if err != nil {
 		newAPIError = types.NewError(err, types.ErrorCodeGenRelayInfoFailed)
@@ -122,6 +129,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 	if relayFormat == types.RelayFormatClaude && relayInfo.IsStream {
 		common.TrackSSEPrelude(c)
+	} else if bufferedTransport && !c.Writer.Written() {
+		bufferedResponse = startClaudeBufferedResponse(c, claudeBufferedProgressInterval)
 	}
 
 	needSensitiveCheck := setting.ShouldCheckPromptSensitive()
