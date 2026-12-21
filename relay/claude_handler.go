@@ -152,6 +152,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 
 		usage, newApiErr := chatCompletionsViaResponses(c, info, adaptor, openAIRequest)
 		if newApiErr != nil {
+			service.PostInterruptedTextQuota(c, info, usage)
 			return newApiErr
 		}
 

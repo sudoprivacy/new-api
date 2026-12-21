@@ -81,6 +81,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		applySystemPromptIfNeeded(c, info, request)
 		usage, newApiErr := chatCompletionsViaResponses(c, info, adaptor, request)
 		if newApiErr != nil {
+			service.PostInterruptedTextQuota(c, info, usage)
 			return newApiErr
 		}
 
@@ -208,9 +209,6 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 
 	usage, newApiErr := adaptor.DoResponse(c, httpResp, info)
 	if newApiErr != nil {
-		if partial, ok := usage.(*dto.Usage); ok && partial != nil && partial.Partial {
-			usage = relaycommon.InterruptedTextUsage{Usage: partial}
-		}
 		service.PostInterruptedTextQuota(c, info, usage)
 		// reset status code 重置状态码
 		service.ResetStatusCode(newApiErr, statusCodeMappingStr)
