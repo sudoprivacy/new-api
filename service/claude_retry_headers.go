@@ -79,6 +79,10 @@ func ClaudeTerminalStreamError(c *gin.Context, apiError *types.NewAPIError) gin.
 }
 
 func claudeRetryGuidance(c *gin.Context, apiError *types.NewAPIError) (*uint64, *bool) {
+	if IsSessionBackendConflict(apiError) {
+		shouldRetry := false
+		return nil, &shouldRetry
+	}
 	value, _ := c.Get(claudeRetryHeadersContext)
 	recorded, _ := value.(map[*types.NewAPIError]claudeRetryHeaders)
 	hints := recorded[apiError]
@@ -96,4 +100,10 @@ func claudeRetryGuidance(c *gin.Context, apiError *types.NewAPIError) (*uint64, 
 		shouldRetry = &retry
 	}
 	return retryAfter, shouldRetry
+}
+
+// IsSessionBackendConflict reports a binding rejection that an identical request cannot resolve.
+func IsSessionBackendConflict(apiError *types.NewAPIError) bool {
+	return apiError != nil && apiError.StatusCode == http.StatusConflict &&
+		apiError.ToOpenAIError().Type == "session_backend_conflict"
 }

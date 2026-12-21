@@ -436,11 +436,9 @@ func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int, r
 		return false
 	}
 	// sudoapi: Retrying cannot repair a conflicting binding or admit a second writer.
-	if openaiErr.StatusCode == http.StatusConflict {
-		switch openaiErr.ToOpenAIError().Type {
-		case "conversation_in_progress", "session_backend_conflict":
-			return false
-		}
+	if service.IsSessionBackendConflict(openaiErr) ||
+		(openaiErr.StatusCode == http.StatusConflict && openaiErr.ToOpenAIError().Type == "conversation_in_progress") {
+		return false
 	}
 	// An upstream Claude type is free text and can also start with "channel:".
 	if types.IsChannelError(openaiErr) && openaiErr.GetErrorType() != types.ErrorTypeClaudeError {

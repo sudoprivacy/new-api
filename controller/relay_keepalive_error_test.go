@@ -101,7 +101,11 @@ func TestClaudeTerminalErrorPreservesUpstreamHTTPFailure(t *testing.T) {
 			require.Equal(t, http.StatusOK, recorder.Code)
 			_, data, ok := strings.Cut(recorder.Body.String(), "data:")
 			require.True(t, ok)
-			require.JSONEq(t, fmt.Sprintf(`{"type":"error","error":{"type":%q,"message":"test failure","code":%d}}`, tc.kind, tc.status), data)
+			if tc.kind == "session_backend_conflict" {
+				require.JSONEq(t, `{"type":"error","error":{"type":"session_backend_conflict","message":"test failure","code":409,"should_retry":false}}`, data)
+			} else {
+				require.JSONEq(t, fmt.Sprintf(`{"type":"error","error":{"type":%q,"message":"test failure","code":%d}}`, tc.kind, tc.status), data)
+			}
 		})
 	}
 }
