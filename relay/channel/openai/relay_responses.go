@@ -84,6 +84,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	var responseTextBuilder strings.Builder
 	imageCounter := &relaycommon.ImageGenerationCallCounter{}
 	imageCommitted := false
+	terminalEventSeen := false
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 
@@ -95,6 +96,13 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			return
 		}
 		sendResponsesStreamData(c, streamResponse, data)
+		switch responsesTerminalEvent(streamResponse.Type) {
+		case responsesFinished:
+			terminalEventSeen = true
+		case responsesFailed:
+			terminalEventSeen = true
+			info.StreamStatus.RecordError("The upstream Responses stream reported a failure.")
+		}
 		switch streamResponse.Type {
 		case "response.completed", "response.done":
 			if streamResponse.Response != nil {
@@ -174,5 +182,8 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 
+	if !terminalEventSeen {
+		return missingResponsesStreamTerminal(c, info, usage)
+	}
 	return usage, nil
 }

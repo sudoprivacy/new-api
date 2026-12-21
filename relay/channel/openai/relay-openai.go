@@ -229,14 +229,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		complete := ending == relaycommon.StreamEndReasonDone ||
 			(ending == relaycommon.StreamEndReasonEOF && len(finishedChoices) == expectedChoices)
 		if !complete {
-			status, kind, message := http.StatusBadGateway, "upstream_stream_interrupted", "The upstream chat stream ended before all choices finished."
-			if c.Request.Context().Err() != nil || ending == relaycommon.StreamEndReasonClientGone {
-				status, kind, message = 499, "client_disconnected", "The client disconnected before the chat response completed."
-			} else if ending == relaycommon.StreamEndReasonTimeout {
-				status, kind, message = http.StatusGatewayTimeout, "upstream_stream_timeout", "The upstream chat stream timed out before all choices finished."
-			}
-			info.StreamStatus.RecordError(message)
-			failure := types.WithOpenAIError(types.OpenAIError{Type: kind, Code: kind, Message: message}, status, types.ErrOptionWithSkipRetry())
+			failure := missingStreamTerminalError(c, info.StreamStatus, "chat", "all choices finished")
 			if lastStreamData == "" {
 				return nil, failure
 			}
