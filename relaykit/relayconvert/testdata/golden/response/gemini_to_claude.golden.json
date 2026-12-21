@@ -43,7 +43,10 @@
           "audio_tokens": 0,
           "image_tokens": 0,
           "reasoning_tokens": 2
-        }
+        },
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "input_tokens_details": null
       }
     }
   }
