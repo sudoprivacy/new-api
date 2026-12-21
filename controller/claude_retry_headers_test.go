@@ -143,3 +143,36 @@ func TestClaudeTerminalErrorPreservesSelectedRetryGuidance(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeBindingConflictDoesNotAskClientToRetry(t *testing.T) {
+	for _, hint := range []struct {
+		name  string
+		value string
+	}{
+		{name: "no upstream hint"},
+		{name: "upstream asks for retry", value: "true"},
+	} {
+		t.Run(hint.name, func(t *testing.T) {
+			out := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(out)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			const body = `{"type":"error","error":{"type":"session_backend_conflict","message":"fixture binding conflict"}}`
+			headers := http.Header{}
+			if hint.value != "" {
+				headers.Set("X-Should-Retry", hint.value)
+				headers.Set("Retry-After", "17")
+			}
+			failure := service.DecodeClaudeHTTPError(c, &http.Response{
+				StatusCode: http.StatusConflict,
+				Header:     headers,
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}, "")
+			writeRelayError(c, types.RelayFormatClaude, failure)
+
+			require.Equal(t, http.StatusConflict, out.Code)
+			require.Equal(t, "false", out.Header().Get("X-Should-Retry"))
+			require.Empty(t, out.Header().Get("Retry-After"))
+			require.JSONEq(t, body, out.Body.String())
+		})
+	}
+}
