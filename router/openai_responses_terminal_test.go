@@ -36,6 +36,7 @@ func TestOpenAIResponsesTerminationThroughPublicRelay(t *testing.T) {
 
 	const delta = `{"type":"response.output_text.delta","delta":"Visible partial fixture."}`
 	const terminal = `{"type":"response.completed","response":{"id":"resp_fixture","status":"completed","usage":{"input_tokens":9,"output_tokens":6,"total_tokens":15}}}`
+	const limited = `{"type":"response.incomplete","response":{"id":"resp_fixture","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":23,"output_tokens":37,"total_tokens":60,"input_tokens_details":{"cached_tokens":7,"cache_write_tokens":3},"output_tokens_details":{"reasoning_tokens":25}}}}`
 	var calls atomic.Int32
 	var fallbacks atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -56,8 +57,11 @@ func TestOpenAIResponsesTerminationThroughPublicRelay(t *testing.T) {
 		if req.Input != "empty" {
 			_, _ = fmt.Fprintf(w, "event: response.output_text.delta\ndata: %s\n\n", delta)
 		}
-		if req.Input == "complete" {
+		switch req.Input {
+		case "complete":
 			_, _ = fmt.Fprintf(w, "event: response.completed\ndata: %s\n\n", terminal)
+		case "limited":
+			_, _ = fmt.Fprintf(w, "event: response.incomplete\ndata: %s\n\n", limited)
 		}
 	}))
 	defer upstream.Close()
@@ -89,6 +93,7 @@ func TestOpenAIResponsesTerminationThroughPublicRelay(t *testing.T) {
 		failed     bool
 	}{
 		{"complete", http.StatusOK, 1, false},
+		{"limited", http.StatusOK, 1, false},
 		{"truncated", http.StatusOK, 1, true},
 		{"empty", http.StatusBadGateway, 0, true},
 	} {
@@ -107,6 +112,9 @@ func TestOpenAIResponsesTerminationThroughPublicRelay(t *testing.T) {
 			if trial.failed {
 				require.Contains(t, recorder.Body.String(), `"code":"upstream_stream_interrupted"`)
 				require.NotContains(t, recorder.Body.String(), "response.completed")
+			} else if trial.name == "limited" {
+				require.Contains(t, recorder.Body.String(), limited)
+				require.NotContains(t, recorder.Body.String(), "response.completed")
 			} else {
 				require.Contains(t, recorder.Body.String(), "response.completed")
 			}
@@ -119,19 +127,32 @@ func TestOpenAIResponsesTerminationThroughPublicRelay(t *testing.T) {
 			}
 			require.Positive(t, charges[0].CompletionTokens)
 			var other struct {
-				StreamStatus struct {
+				CacheTokens      int  `json:"cache_tokens"`
+				CacheWriteTokens int  `json:"cache_write_tokens"`
+				UsagePartial     bool `json:"usage_partial"`
+				StreamStatus     struct {
 					Status string `json:"status"`
 				} `json:"stream_status"`
 			}
 			require.NoError(t, common.UnmarshalJsonStr(charges[0].Other, &other))
 			if trial.failed {
 				require.Equal(t, "error", other.StreamStatus.Status)
+				require.True(t, other.UsagePartial)
+				return
+			}
+			require.Equal(t, "ok", other.StreamStatus.Status)
+			require.False(t, other.UsagePartial)
+			if trial.name == "limited" {
+				require.Equal(t, 23, charges[0].PromptTokens)
+				require.Equal(t, 37, charges[0].CompletionTokens)
+				require.Equal(t, 7, other.CacheTokens)
+				require.Equal(t, 3, other.CacheWriteTokens)
 			} else {
-				require.Equal(t, "ok", other.StreamStatus.Status)
+				require.Equal(t, 9, charges[0].PromptTokens)
 				require.Equal(t, 6, charges[0].CompletionTokens)
 			}
 		})
 	}
-	require.EqualValues(t, 3, calls.Load())
+	require.EqualValues(t, 4, calls.Load())
 	require.Zero(t, fallbacks.Load())
 }
