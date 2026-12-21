@@ -69,6 +69,50 @@ func TestRelayErrorAfterClientDisconnect(t *testing.T) {
 	require.Equal(t, before, recorder.Body.String())
 }
 
+func TestClaudeCodeRecognizesInterruptedThinkingStream(t *testing.T) {
+	for _, tc := range []struct {
+		name, userAgent, hint, wireType string
+	}{
+		{"Claude Code", "claude-cli/2.1.348 (external, cli)", "", "api_error"},
+		{"SudoCode", "sudocode/0.2.48", "", "upstream_stream_interrupted"},
+		{"No retry", "claude-cli/2.1.348 (external, cli)", "false", "upstream_stream_interrupted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			c.Request.Header.Set("User-Agent", tc.userAgent)
+			response := &http.Response{
+				StatusCode: http.StatusBadGateway,
+				Header:     http.Header{},
+				Body:       io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"upstream_stream_interrupted","message":"The stream ended before completion."}}`)),
+			}
+			if tc.hint != "" {
+				response.Header.Set("X-Should-Retry", tc.hint)
+			}
+			failure := service.DecodeClaudeHTTPError(c, response, "")
+			helper.SetEventStreamHeaders(c)
+			c.SSEvent("content_block_start", gin.H{"type": "content_block_start", "index": 0, "content_block": gin.H{"type": "thinking", "thinking": ""}})
+			c.Writer.Flush()
+			writeRelayError(c, types.RelayFormatClaude, failure)
+			require.Equal(t, http.StatusOK, recorder.Code)
+			body := recorder.Body.String()
+			require.Contains(t, body, `"type":"thinking"`)
+			_, terminal, ok := strings.Cut(strings.ReplaceAll(body, ": ", ":"), "event:error\ndata:")
+			require.True(t, ok, body)
+			// The original status and category remain visible to internal callers.
+			require.Equal(t, http.StatusBadGateway, failure.StatusCode)
+			require.Equal(t, "upstream_stream_interrupted", failure.ToClaudeError().Type)
+			require.Contains(t, terminal, fmt.Sprintf(`"type":%q`, tc.wireType))
+			require.Contains(t, terminal, `"code":502`)
+			require.NotContains(t, terminal, "message_stop")
+			if tc.hint == "false" {
+				require.Contains(t, terminal, `"should_retry":false`)
+			}
+		})
+	}
+}
+
 // sudoapi: A committed Claude stream conveys the upstream status in its terminal event.
 func TestClaudeTerminalErrorPreservesUpstreamHTTPFailure(t *testing.T) {
 	for _, tc := range []struct {

@@ -5,6 +5,7 @@ package service
 import (
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -74,6 +75,12 @@ func ClaudeTerminalStreamError(c *gin.Context, apiError *types.NewAPIError) gin.
 		payload["error_type"] = "invalid_request_error"
 	}
 	retryAfter, shouldRetry := claudeRetryGuidance(c, apiError)
+	if detail.Type == "upstream_stream_interrupted" && apiError.StatusCode == http.StatusBadGateway &&
+		strings.HasPrefix(c.GetHeader("User-Agent"), "claude-cli/") && (shouldRetry == nil || *shouldRetry) {
+		// Claude Code retries its standard API error after Thinking. Keep the
+		// internal failure category for accounting and other streaming clients.
+		payload["type"] = "api_error"
+	}
 	if retryAfter != nil {
 		payload["retry_after"] = *retryAfter
 	}
