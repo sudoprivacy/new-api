@@ -68,6 +68,11 @@ func WriteClaudeRetryHeaders(c *gin.Context, apiError *types.NewAPIError) {
 func ClaudeTerminalStreamError(c *gin.Context, apiError *types.NewAPIError) gin.H {
 	detail := apiError.ToClaudeError()
 	payload := gin.H{"type": detail.Type, "message": detail.Message, "code": apiError.StatusCode}
+	if IsSessionBackendConflict(apiError) {
+		// Once the SSE headers are committed, clients that classify errors by
+		// failure category can still recognize a deterministic request rejection.
+		payload["error_type"] = "invalid_request_error"
+	}
 	retryAfter, shouldRetry := claudeRetryGuidance(c, apiError)
 	if retryAfter != nil {
 		payload["retry_after"] = *retryAfter
