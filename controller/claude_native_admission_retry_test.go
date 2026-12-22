@@ -4,8 +4,10 @@ package controller
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -152,6 +154,96 @@ func TestManagedClaudeAdmissionKeepsRetryBoundary(t *testing.T) {
 				require.Equal(t, []int{51}, p.ExhaustedChannels)
 				p.IncreaseRetry()
 				require.Equal(t, test.limit, p.GetRetry())
+			}
+		})
+	}
+}
+
+func TestTypedNativeCapacityReachesLowerPriorityChannel(t *testing.T) {
+	const (
+		origin = "https://native.test"
+		name   = "claude-fable-fixture"
+	)
+	previousRetries, previousCache, previousRedis := common.RetryTimes, common.MemoryCacheEnabled, common.RedisEnabled
+	previousDB, previousLogDB := model.DB, model.LOG_DB
+	mainDB, logDB := common.MainDatabaseType(), common.LogDatabaseType()
+	common.RetryTimes, common.MemoryCacheEnabled, common.RedisEnabled = 3, false, false
+	t.Cleanup(func() {
+		common.RetryTimes, common.MemoryCacheEnabled, common.RedisEnabled = previousRetries, previousCache, previousRedis
+		model.DB, model.LOG_DB = previousDB, previousLogDB
+		common.SetDatabaseTypes(mainDB, logDB)
+	})
+	db := setupModelListControllerTestDB(t)
+	primary := []int{110, 127, 129, 132, 134, 138, 139}
+	for _, id := range []int{110, 127, 128, 129, 132, 134, 138, 139} {
+		priority := int64(198)
+		if id == 128 {
+			priority = 197
+		}
+		require.NoError(t, db.Create(&model.Channel{
+			Id: id, Type: constant.ChannelTypeAnthropic, Status: common.ChannelStatusEnabled,
+			Name: fmt.Sprintf("channel-%d", id), Key: "fixture-key",
+			Models: name, Group: "team", Priority: &priority, BaseURL: common.GetPointer(origin),
+		}).Error)
+		require.NoError(t, db.Create(&model.Ability{
+			ChannelId: id, Group: "team", Model: name, Enabled: true, Priority: &priority, Weight: 100,
+		}).Error)
+	}
+	for _, test := range []struct {
+		name       string
+		origin     string
+		poolStatus int
+		started    bool
+		want       int
+	}{
+		{name: "managed origin after a keepalive", origin: origin, poolStatus: http.StatusServiceUnavailable, want: 8},
+		{name: "unmanaged origin", origin: "https://other.test", poolStatus: http.StatusServiceUnavailable, want: 1},
+		{name: "wrong HTTP status", origin: origin, poolStatus: http.StatusBadGateway, want: 1},
+		{name: "model reply already started", origin: origin, poolStatus: http.StatusServiceUnavailable, started: true, want: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("SUDOAPI_CAPACITY_COOLDOWN_ORIGINS", test.origin)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			common.TrackSSEPrelude(c)
+			helper.SetEventStreamHeaders(c)
+			require.NoError(t, helper.PingData(c))
+			if test.started {
+				helper.ClaudeChunkData(c, dto.ClaudeResponse{Type: "message_start"}, `{"type":"message_start"}`)
+			}
+			p := &service.RetryParam{Ctx: c, TokenGroup: "team", ModelName: name, RequestPath: c.Request.URL.Path}
+			info := &relaycommon.RelayInfo{OriginModelName: name, ChannelMeta: &relaycommon.ChannelMeta{}}
+			var attempts []int
+			for ; p.GetRetry() <= common.RetryTimes; p.IncreaseRetry() {
+				channel, _, failure := channelWithNativeCapacity(c, info, p)
+				require.Nil(t, failure)
+				require.NotNil(t, channel)
+				require.Zero(t, p.GetRetry())
+				require.Equal(t, len(attempts), p.RelayRetryIndex())
+				attempts = append(attempts, channel.Id)
+				if channel.Id == 128 {
+					break
+				}
+				status := test.poolStatus
+				body := `{"type":"error","error":{"type":"api_error","code":"native_pool_empty","message":"No available accounts: no available accounts"}}`
+				if test.origin != origin {
+					body = `{"type":"error","error":{"type":"api_error","code":"native_pool_empty","message":"No allocatable accounts"}}`
+				}
+				if len(attempts) == 2 {
+					status = http.StatusNotFound
+					body = `{"type":"error","error":{"type":"model_not_found","code":"native_model_unavailable","message":"Model unavailable in this channel"}}`
+				}
+				info.LastError = service.RelayErrorHandler(c.Request.Context(), &http.Response{
+					StatusCode: status, Body: io.NopCloser(strings.NewReader(body)),
+				}, false)
+				if !retryAfterRelayFailure(c, p, info.LastError, channel.Id) {
+					break
+				}
+			}
+			require.Len(t, attempts, test.want)
+			if test.want == 8 {
+				require.ElementsMatch(t, primary, attempts[:7])
+				require.Equal(t, 128, attempts[7])
 			}
 		})
 	}

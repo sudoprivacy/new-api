@@ -15,6 +15,7 @@ import (
 )
 
 const claudeAdmissionRefusalContext = "claude_conversation_admission_refusal"
+const nativeCapacityRefusalContext = "native_capacity_refusal"
 
 // RecordClaudeAdmissionRefusal consumes the private disposition on a signed
 // gateway hop. It belongs to this error, not to any later attempt.
@@ -41,14 +42,22 @@ func RecordClaudeStreamAdmissionRefusal(c *gin.Context, resp *http.Response, err
 // audit and the evidence required by the reset coordinator. The return
 // value allows a header-only session rejected before admission to try a signed channel.
 func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError, channelID int) bool {
-	admission := isNativeAdmissionFailure(err)
-	capabilityRefusal := !c.Writer.Written() && isChannelCapabilityRefusal(p.RequestPath, err)
+	uncommitted := !c.Writer.Written()
+	nativeScope := ""
+	if uncommitted || common.HasOnlySSEPrelude(c) {
+		nativeScope = managedNativeCapacityScope(c, err, channelID)
+	}
+	if nativeScope != "" && p.RequestPath == "/v1/messages" {
+		c.Set(nativeCapacityRefusalContext, err)
+	}
+	admission := nativeScope != nativeModelScope && isNativeAdmissionFailure(err)
+	capabilityRefusal := uncommitted && isChannelCapabilityRefusal(p.RequestPath, err)
 	keepTerminal := isChannelCapacity429(p.TerminalError) || isClaudeCheckpointRejection(p.TerminalError) ||
 		isClaudeCheckpointsDisabled(c, p.TerminalError) ||
 		isClaudeSDKHopFailure(p.RequestPath, p.TerminalError) ||
 		isChannelCapabilityRefusal(p.RequestPath, p.TerminalError) ||
 		(requiresSignedClaudeChannel(c) && isClaudeConversationStoreUnavailable(p.TerminalError))
-	if (!admission && !capabilityRefusal) || !keepTerminal || types.IsSkipRetryError(err) {
+	if (!admission && !capabilityRefusal && nativeScope == "") || !keepTerminal || types.IsSkipRetryError(err) {
 		p.TerminalError = err
 	}
 	_, pinned := c.Get("specific_channel_id")
@@ -58,7 +67,6 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	}
 
 	// A committed response and a provider limit cannot authorize a reset.
-	uncommitted := !c.Writer.Written()
 	preludeRetry := CanRetryAfterClaudePrelude(c, err)
 	preAdmission := admission && uncommitted
 	if !preAdmission {
@@ -90,7 +98,8 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	checkpointUnavailable := (uncommitted || common.HasOnlySSEPrelude(c)) && isClaudeCheckpointsDisabled(c, err)
 	sdkHopFailure := (uncommitted || preludeRetry) && isClaudeSDKHopFailure(p.RequestPath, err)
 	if !admission && !isChannelCapacity429(err) && !checkpointConflict && !storeOutage &&
-		!checkpointUnavailable && !originFailure && !retrySignedSession && !sdkHopFailure && !capabilityRefusal {
+		!checkpointUnavailable && !originFailure && !retrySignedSession && !sdkHopFailure && !capabilityRefusal &&
+		nativeScope == "" {
 		return false
 	}
 	// Within this request, do not resend to a channel that just refused it.
@@ -152,7 +161,8 @@ func CanRetryAfterClaudePrelude(c *gin.Context, err *types.NewAPIError) bool {
 		refusal, _ := c.Get(claudeAdmissionRefusalContext)
 		return refusal == err && requiresSignedClaudeChannel(c)
 	}
-	return isChannelCapacity429(err) || isNativeAdmissionFailure(err) ||
+	nativeRefusal, _ := c.Get(nativeCapacityRefusalContext)
+	return (err != nil && nativeRefusal == err) || isChannelCapacity429(err) || isNativeAdmissionFailure(err) ||
 		isClaudeCheckpointsDisabled(c, err) || (c.Request != nil && c.Request.Method == http.MethodPost &&
 		c.Request.URL.Path == "/v1/messages" && isClaudeSDKAccountRefusal(err))
 }
