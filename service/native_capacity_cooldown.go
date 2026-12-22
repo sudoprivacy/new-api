@@ -59,7 +59,7 @@ for i, k in ipairs(KEYS) do
     if op == 'renew' and ours then
         redis.call('HSET', k, 'until', now+30000)
         redis.call('PERSIST', k)
-    elseif op == tostring(i) and (ours or redis.call('EXISTS', k) == 0) then
+    elseif (op == tostring(i) or (i == 2 and op == 'legacy-model')) and (ours or redis.call('EXISTS', k) == 0) then
         local delay = math.min(300000, 2*tonumber(redis.call('HGET', k, 'delay') or '15000'))
         redis.call('HSET', k, 'delay', delay, 'until', now+delay, 'owner', '')
         redis.call('PERSIST', k)
@@ -78,6 +78,7 @@ type NativeCapacityAttempt struct {
 	id    string
 	trial bool
 	stop  chan struct{}
+	model string
 }
 
 // The production release mounts Ladder's reviewed routing policy. Load its immutable
@@ -157,7 +158,7 @@ func BeginNativeCapacityAttempt(c *gin.Context, model string) (*NativeCapacityAt
 		return nil, true
 	}
 	prefix := "native-capacity:{" + resetChannelBinding(origin, key) + "}:"
-	attempt := &NativeCapacityAttempt{keys: []string{prefix + "pool", prefix + "model:" + resetChannelBinding(strconv.Itoa(channelID), model)}, id: uuid.NewString()}
+	attempt := &NativeCapacityAttempt{keys: []string{prefix + "pool", prefix + "model:" + resetChannelBinding(strconv.Itoa(channelID), model)}, id: uuid.NewString(), model: model}
 	state, err := attempt.run(c.Request.Context(), "admit")
 	if err != nil {
 		// The native scheduler remains authoritative on a cache outage.
@@ -218,6 +219,20 @@ func nativeCapacityScope(failure *types.NewAPIError) string {
 	return ""
 }
 
+// Earlier gateways also report exact capacity refusals after SSE progress.
+func legacyNativeCapacityScope(failure *types.NewAPIError, model string) string {
+	if !isNativeAdmissionFailure(failure) {
+		return ""
+	}
+	switch failure.ToClaudeError().Message {
+	case "No available accounts: no schedulable capacity":
+		return nativePoolScope
+	case "No available accounts: no available accounts supporting model: " + model:
+		return nativeModelScope
+	}
+	return ""
+}
+
 // A recoverable capacity refusal gates attempts instead of disabling the channel.
 func ShouldDisableRelayChannel(c *gin.Context, failure *types.NewAPIError) bool {
 	return ShouldDisableChannel(failure) && managedNativeCapacityScope(c, failure, c.GetInt("channel_id")) == ""
@@ -237,12 +252,7 @@ func (p *RetryParam) IsNewManagedClaudeCapacityRefusal(failure *types.NewAPIErro
 		return true
 	}
 	// Keep the retry budget compatible with gateways still on the older response contract.
-	if !isNativeAdmissionFailure(failure) || managedNativeCapacityOrigin(c, channelID) == "" {
-		return false
-	}
-	message := failure.ToClaudeError().Message
-	return message == "No available accounts: no schedulable capacity" ||
-		message == "No available accounts: no available accounts supporting model: "+p.ModelName
+	return legacyNativeCapacityScope(failure, p.ModelName) != "" && managedNativeCapacityOrigin(c, channelID) != ""
 }
 
 // Finish is called once for each acquired attempt, including local errors
@@ -258,6 +268,12 @@ func (a *NativeCapacityAttempt) Finish(failure *types.NewAPIError, replyStarted,
 	op := ""
 	if dispatched && !replyStarted && !types.IsSkipRetryError(failure) {
 		op = nativeCapacityScope(failure)
+		if op == "" {
+			op = legacyNativeCapacityScope(failure, a.model)
+			if op == nativeModelScope {
+				op = "legacy-model"
+			}
+		}
 	}
 	if op == "" && a.trial {
 		op = "release"
