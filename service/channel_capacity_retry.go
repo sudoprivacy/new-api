@@ -42,11 +42,13 @@ func RecordClaudeStreamAdmissionRefusal(c *gin.Context, resp *http.Response, err
 // value allows a header-only session rejected before admission to try a signed channel.
 func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError, channelID int) bool {
 	admission := isNativeAdmissionFailure(err)
+	capabilityRefusal := !c.Writer.Written() && isNativeCapabilityRefusal(p.RequestPath, err)
 	keepTerminal := isChannelCapacity429(p.TerminalError) || isClaudeCheckpointRejection(p.TerminalError) ||
 		isClaudeCheckpointsDisabled(c, p.TerminalError) ||
 		isClaudeSDKHopFailure(p.RequestPath, p.TerminalError) ||
+		isNativeCapabilityRefusal(p.RequestPath, p.TerminalError) ||
 		(requiresSignedClaudeChannel(c) && isClaudeConversationStoreUnavailable(p.TerminalError))
-	if !admission || !keepTerminal || types.IsSkipRetryError(err) {
+	if (!admission && !capabilityRefusal) || !keepTerminal || types.IsSkipRetryError(err) {
 		p.TerminalError = err
 	}
 	_, pinned := c.Get("specific_channel_id")
@@ -88,7 +90,7 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	checkpointUnavailable := (uncommitted || common.HasOnlySSEPrelude(c)) && isClaudeCheckpointsDisabled(c, err)
 	sdkHopFailure := (uncommitted || preludeRetry) && isClaudeSDKHopFailure(p.RequestPath, err)
 	if !admission && !isChannelCapacity429(err) && !checkpointConflict && !storeOutage &&
-		!checkpointUnavailable && !originFailure && !retrySignedSession && !sdkHopFailure {
+		!checkpointUnavailable && !originFailure && !retrySignedSession && !sdkHopFailure && !capabilityRefusal {
 		return false
 	}
 	// Within this request, do not resend to a channel that just refused it.
@@ -189,6 +191,14 @@ func isClaudeCheckpointsDisabled(c *gin.Context, err *types.NewAPIError) bool {
 	return err != nil && err.StatusCode == http.StatusServiceUnavailable && c.Request != nil &&
 		c.Request.Method == http.MethodPost && c.Request.URL.Path == "/v1/messages" &&
 		err.ToClaudeError().Type == "checkpoints_disabled"
+}
+
+// Native capability varies by request. A rejected hop is skipped for this
+// request without changing the shared capacity or affinity state.
+func isNativeCapabilityRefusal(path string, err *types.NewAPIError) bool {
+	return (path == "/v1/messages" || path == "/v1/chat/completions") &&
+		err != nil && err.StatusCode == http.StatusServiceUnavailable &&
+		err.GetErrorCode() == "backend_capability_unavailable"
 }
 
 func isNativeAdmissionFailure(err *types.NewAPIError) bool {
