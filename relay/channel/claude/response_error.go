@@ -22,11 +22,11 @@ func claudeResponseError(frame *dto.ClaudeResponse, resp *http.Response) *types.
 	}
 	status := http.StatusInternalServerError
 	switch detail.Type {
-	case "upstream_rate_limit", "rate_limit_error":
+	case "upstream_rate_limit", "rate_limit_error", "backend_busy":
 		status = http.StatusTooManyRequests
-	case "upstream_overloaded":
+	case "upstream_overloaded", "no_available_accounts", "checkpoints_disabled":
 		status = http.StatusServiceUnavailable
-	case "checkpoint_mismatch", "conversation_in_progress":
+	case "checkpoint_mismatch", "unknown_session", "conversation_in_progress", "session_backend_conflict":
 		status = http.StatusConflict
 	}
 	return types.WithClaudeError(*detail, status)

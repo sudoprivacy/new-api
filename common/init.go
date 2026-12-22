@@ -138,6 +138,11 @@ func InitEnv() {
 
 func initUserSessionSettings() {
 	UserSessionActiveLimit = positiveUserSessionEnv("USER_SESSION_ACTIVE_LIMIT", DefaultUserSessionActiveLimit)
+	UserSessionIdleTimeoutSeconds = int64(GetEnvOrDefault("USER_SESSION_IDLE_TIMEOUT_SECONDS", 0))
+	if UserSessionIdleTimeoutSeconds < 0 {
+		SysError("USER_SESSION_IDLE_TIMEOUT_SECONDS must be non-negative, using 0 (disabled)")
+		UserSessionIdleTimeoutSeconds = 0
+	}
 	UserSessionIssuanceLimit = positiveUserSessionEnv("USER_SESSION_ISSUANCE_LIMIT", DefaultUserSessionIssuanceLimit)
 	UserSessionIssuanceWindowSeconds = int64(positiveUserSessionEnv("USER_SESSION_ISSUANCE_WINDOW_SECONDS", DefaultUserSessionIssuanceWindowSeconds))
 	UserSessionRevokedRetentionDays = positiveUserSessionEnv("USER_SESSION_REVOKED_RETENTION_DAYS", DefaultUserSessionRevokedRetentionDays)
@@ -174,7 +179,7 @@ func positiveUserSessionEnv(name string, fallback int) int {
 }
 
 func initConstantEnv() {
-	constant.StreamingTimeout = GetEnvOrDefault("STREAMING_TIMEOUT", 300)
+	constant.StreamingTimeout = configuredStreamingTimeout()
 	constant.DifyDebug = GetEnvOrDefaultBool("DIFY_DEBUG", true)
 	constant.MaxFileDownloadMB = GetEnvOrDefault("MAX_FILE_DOWNLOAD_MB", 64)
 	constant.StreamScannerMaxBufferMB = GetEnvOrDefault("STREAM_SCANNER_MAX_BUFFER_MB", 128)

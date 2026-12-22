@@ -1,4 +1,4 @@
-// sudoapi: Fail over explicit pre-inference capacity failures within authorized channels.
+// sudoapi: Avoid repeating failed attempts within authorized channels.
 
 package service
 
@@ -10,30 +10,97 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 )
 
+const claudeAdmissionRefusalContext = "claude_conversation_admission_refusal"
+const nativeCapacityRefusalContext = "native_capacity_refusal"
+
+// RecordClaudeAdmissionRefusal consumes the private disposition on a signed
+// gateway hop. It belongs to this error, not to any later attempt.
+func RecordClaudeAdmissionRefusal(c *gin.Context, resp *http.Response, err *types.NewAPIError) {
+	values := resp.Header.Values(claudeConversationAccountingHeader)
+	resp.Header.Del(claudeConversationAccountingHeader)
+	if len(values) == 1 && values[0] == "admission_refused" && isAuthenticatedClaudeHop(resp) &&
+		resp.StatusCode == http.StatusServiceUnavailable && isClaudeConversationStoreUnavailable(err) &&
+		resp.Request.Header.Get(claudeConversationAccountingModeHeader) == claudeConversationAccountingMode {
+		c.Set(claudeAdmissionRefusalContext, err)
+	}
+}
+
+// RecordClaudeStreamAdmissionRefusal binds the private error to this attempt.
+// A keepalive can commit HTTP headers before the upstream admits the turn.
+func RecordClaudeStreamAdmissionRefusal(c *gin.Context, resp *http.Response, err *types.NewAPIError) {
+	if AcceptsClaudeAccountingEvents(resp) && isClaudeConversationStoreUnavailable(err) &&
+		(!c.Writer.Written() || common.HasOnlySSEPrelude(c)) {
+		c.Set(claudeAdmissionRefusalContext, err)
+	}
+}
+
 // RecordChannelFailure keeps the public failure separate from each attempt's
-// audit and the evidence required by the reset coordinator.
-func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError, channelID int) {
-	modelUnavailable := IsNativeModelUnavailable(c, err)
-	admission := !modelUnavailable && isNativeAdmissionFailure(err)
-	if !admission || !isProviderRateLimit(p.TerminalError) || types.IsSkipRetryError(err) {
+// audit and the evidence required by the reset coordinator. The return
+// value allows a header-only session rejected before admission to try a signed channel.
+func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError, channelID int) bool {
+	uncommitted := !c.Writer.Written()
+	nativeScope := ""
+	if uncommitted || common.HasOnlySSEPrelude(c) {
+		nativeScope = managedNativeCapacityScope(c, err, channelID)
+	}
+	if nativeScope != "" && p.RequestPath == "/v1/messages" {
+		c.Set(nativeCapacityRefusalContext, err)
+	}
+	admission := nativeScope != nativeModelScope && isNativeAdmissionFailure(err)
+	capabilityRefusal := uncommitted && isChannelCapabilityRefusal(p.RequestPath, err)
+	keepTerminal := isChannelCapacity429(p.TerminalError) || isClaudeCheckpointRejection(p.TerminalError) ||
+		isClaudeCheckpointsDisabled(c, p.TerminalError) ||
+		isClaudeSDKHopFailure(p.RequestPath, p.TerminalError) ||
+		isChannelCapabilityRefusal(p.RequestPath, p.TerminalError) ||
+		(requiresSignedClaudeChannel(c) && isClaudeConversationStoreUnavailable(p.TerminalError))
+	if (!admission && !capabilityRefusal && nativeScope == "") || !keepTerminal || types.IsSkipRetryError(err) {
 		p.TerminalError = err
 	}
 	_, pinned := c.Get("specific_channel_id")
 	if channelID <= 0 || types.IsSkipRetryError(err) || pinned || ShouldSkipRetryAfterChannelAffinityFailure(c) {
 		p.NonCapacityFailure = true
-		return
+		return false
 	}
 
 	// A committed response and a provider limit cannot authorize a reset.
-	preAdmission := admission && !c.Writer.Written()
+	preludeRetry := CanRetryAfterClaudePrelude(c, err)
+	preAdmission := admission && uncommitted
 	if !preAdmission {
 		p.NonCapacityFailure = true
 	}
-	if !admission && !isProviderRateLimit(err) && !modelUnavailable {
-		return
+	// A different channel may still have the checkpoint. Avoid repeating a
+	// failed rebuild on the same channel within this request.
+	checkpointConflict := uncommitted && isClaudeCheckpointRejection(err)
+	// Spend the existing retry budget on other eligible channels after an origin error.
+	originFailure := uncommitted && p.RequestPath == "/v1/messages" && err != nil &&
+		err.GetErrorCode() == types.ErrorCodeBadResponseStatusCode && err.StatusCode >= http.StatusInternalServerError &&
+		operation_setting.ShouldRetryByStatusCode(err.StatusCode)
+	headerOnly := c.GetBool(claudeHeaderSessionContext)
+	enrolled := (uncommitted || preludeRetry) && c.Request != nil &&
+		claudeConversationSubjects.applies(c.Request.Method, p.RequestPath, channelID, headerOnly)
+	// An unenrolled first hop may discard the caller's explicit session ID.
+	retrySignedSession := uncommitted && headerOnly && !enrolled && claudeConversationSubjects != nil &&
+		c.Request != nil && c.Request.Method == http.MethodPost && p.RequestPath == "/v1/messages" &&
+		err != nil && err.StatusCode == http.StatusBadRequest && err.ToClaudeError().Type == "session_id_required"
+	if retrySignedSession {
+		ids := claudeCallerSessionIDs(c.Request.Header)
+		retrySignedSession = len(ids) == 1 && strings.TrimSpace(ids[0]) != ""
+	}
+	// Keep one signed checkpoint identity for this request's remaining hops.
+	if enrolled || retrySignedSession {
+		requireSignedClaudeChannel(c, headerOnly)
+	}
+	storeOutage := enrolled && isClaudeConversationStoreUnavailable(err)
+	checkpointUnavailable := (uncommitted || common.HasOnlySSEPrelude(c)) && isClaudeCheckpointsDisabled(c, err)
+	sdkHopFailure := (uncommitted || preludeRetry) && isClaudeSDKHopFailure(p.RequestPath, err)
+	if !admission && !isChannelCapacity429(err) && !checkpointConflict && !storeOutage &&
+		!checkpointUnavailable && !originFailure && !retrySignedSession && !sdkHopFailure && !capabilityRefusal &&
+		nativeScope == "" {
+		return false
 	}
 	// Within this request, do not resend to a channel that just refused it.
 	if !slices.Contains(p.ExhaustedChannels, channelID) {
@@ -49,10 +116,107 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 		)
 		ClearCurrentChannelAffinityCache(c)
 	}
+	return retrySignedSession
 }
 
-func isProviderRateLimit(err *types.NewAPIError) bool {
-	return err != nil && err.StatusCode == http.StatusTooManyRequests && err.ToClaudeError().Type == "upstream_rate_limit"
+// These errors describe the selected SDK hop. When the ordinary relay policy
+// allows a retry, use another eligible channel for this request.
+func isClaudeSDKHopFailure(path string, err *types.NewAPIError) bool {
+	if path != "/v1/messages" || err == nil {
+		return false
+	}
+	if isClaudeSDKAccountRefusal(err) {
+		return true
+	}
+	switch err.ToClaudeError().Type {
+	case "backend_control_unavailable":
+		return err.StatusCode == http.StatusServiceUnavailable
+	case "backend_execution_error":
+		return err.StatusCode == http.StatusBadGateway
+	default:
+		return false
+	}
+}
+
+func isChannelCapacity429(err *types.NewAPIError) bool {
+	if err == nil || err.StatusCode != http.StatusTooManyRequests {
+		return false
+	}
+	switch err.ToClaudeError().Type {
+	case "upstream_rate_limit", "rate_limit_error", "backend_busy",
+		"gateway_concurrency_limit", "gateway_queue_full":
+		return true
+	default:
+		return false
+	}
+}
+
+// CanRetryAfterClaudePrelude permits explicit pre-output rejections within the
+// existing SSE response. The caller still applies ordinary retry policy.
+func CanRetryAfterClaudePrelude(c *gin.Context, err *types.NewAPIError) bool {
+	if !common.HasOnlySSEPrelude(c) {
+		return false
+	}
+	if isClaudeConversationStoreUnavailable(err) {
+		refusal, _ := c.Get(claudeAdmissionRefusalContext)
+		return refusal == err && requiresSignedClaudeChannel(c)
+	}
+	nativeRefusal, _ := c.Get(nativeCapacityRefusalContext)
+	return (err != nil && nativeRefusal == err) || isChannelCapacity429(err) || isNativeAdmissionFailure(err) ||
+		isClaudeCheckpointsDisabled(c, err) || (c.Request != nil && c.Request.Method == http.MethodPost &&
+		c.Request.URL.Path == "/v1/messages" && isClaudeSDKAccountRefusal(err))
+}
+
+func isClaudeSDKAccountRefusal(err *types.NewAPIError) bool {
+	if err == nil {
+		return false
+	}
+	switch err.ToClaudeError().Type {
+	case "upstream_access_denied":
+		return err.StatusCode == http.StatusForbidden
+	case "backend_unavailable":
+		return err.StatusCode == http.StatusServiceUnavailable
+	default:
+		return false
+	}
+}
+
+func isClaudeCheckpointRejection(err *types.NewAPIError) bool {
+	if err == nil || err.StatusCode != http.StatusConflict {
+		return false
+	}
+	switch err.ToClaudeError().Type {
+	case "checkpoint_mismatch", "unknown_session":
+		return true
+	default:
+		return false
+	}
+}
+
+func isClaudeConversationStoreUnavailable(err *types.NewAPIError) bool {
+	return err != nil && err.StatusCode == http.StatusServiceUnavailable && err.ToClaudeError().Type == "conversation_store_unavailable"
+}
+
+func isClaudeCheckpointsDisabled(c *gin.Context, err *types.NewAPIError) bool {
+	return err != nil && err.StatusCode == http.StatusServiceUnavailable && c.Request != nil &&
+		c.Request.Method == http.MethodPost && c.Request.URL.Path == "/v1/messages" &&
+		err.ToClaudeError().Type == "checkpoints_disabled"
+}
+
+// A channel can reject a model or capability while staying available for
+// other requests. Keep the exclusion within the current request.
+func isChannelCapabilityRefusal(path string, err *types.NewAPIError) bool {
+	if err == nil || (path != "/v1/messages" && path != "/v1/chat/completions") {
+		return false
+	}
+	switch err.GetErrorCode() {
+	case "backend_capability_unavailable":
+		return err.StatusCode == http.StatusServiceUnavailable
+	case types.ErrorCodeModelNotFound:
+		return err.StatusCode == http.StatusNotFound || err.StatusCode == http.StatusServiceUnavailable
+	default:
+		return false
+	}
 }
 
 func isNativeAdmissionFailure(err *types.NewAPIError) bool {

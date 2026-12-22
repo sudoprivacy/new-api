@@ -46,6 +46,10 @@ func incompleteClaudeStreamError(c *gin.Context, stream *relaycommon.StreamStatu
 func finalizeClaudeStreamUsage(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
 	usage := claudeInfo.Usage
 	usage.UsageSemantic = dto.BillingUsageSemanticAnthropic
+	if usage.CommittedReply {
+		*usage = dto.Usage{CommittedReply: true, UsageSemantic: dto.BillingUsageSemanticAnthropic}
+		return
+	}
 	if usage.Partial && usage.BillingUsage != nil {
 		// A partial provider receipt is still authoritative for the counters it supplied.
 		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens

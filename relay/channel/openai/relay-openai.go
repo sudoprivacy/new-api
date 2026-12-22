@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/openrouter"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
@@ -123,6 +124,15 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var secondLastStreamData string // 存储倒数第二个stream data，用于音频模型
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
+	var expectedChoices int
+	var finishedChoices map[int]struct{}
+	if info.RelayFormat == types.RelayFormatOpenAI && info.RelayMode == relayconstant.RelayModeChatCompletions {
+		expectedChoices = 1
+		if request, ok := info.Request.(*dto.GeneralOpenAIRequest); ok && request != nil && request.N != nil && *request.N > 0 {
+			expectedChoices = *request.N
+		}
+		finishedChoices = make(map[int]struct{})
+	}
 
 	// 检查是否为音频模型
 	isAudioModel := strings.Contains(strings.ToLower(model), "audio")
@@ -142,9 +152,17 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 			lastStreamData = data
 			collectStreamFunctionCallNames(data, seenStreamToolCalls, &streamFunctionCallNames)
-			if err := processTokenData(info.RelayMode, data, &responseTextBuilder, &toolCount); err != nil {
+			choices, err := processTokenData(info.RelayMode, data, &responseTextBuilder, &toolCount)
+			if err != nil {
 				logger.LogError(c, "error processing stream token data: "+err.Error())
 				sr.Error(err)
+			}
+			if expectedChoices > 0 {
+				for _, choice := range choices {
+					if choice.Index >= 0 && choice.Index < expectedChoices && choice.FinishReason != nil && *choice.FinishReason != "" {
+						finishedChoices[choice.Index] = struct{}{}
+					}
+				}
 			}
 		}
 	})
@@ -205,6 +223,20 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
 	}
 
+	if expectedChoices > 0 && info.StreamStatus != nil {
+		ending := info.StreamStatus.EndReason
+		// Some compatible origins close after the last choice instead of writing [DONE].
+		complete := ending == relaycommon.StreamEndReasonDone ||
+			(ending == relaycommon.StreamEndReasonEOF && len(finishedChoices) == expectedChoices)
+		if !complete {
+			failure := missingStreamTerminalError(c, info.StreamStatus, "chat", "all choices finished")
+			if lastStreamData == "" {
+				return nil, failure
+			}
+			usage.Partial = true
+			return usage, failure
+		}
+	}
 	HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
 
 	return usage, nil

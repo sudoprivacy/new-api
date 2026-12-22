@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -505,6 +506,10 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	// has to carry the correlation id that lets a channel's own billing be lined
 	// up with ours. See service.StampCorrelationId.
 	service.StampCorrelationId(c, req)
+	claudeRequest, _ := info.Request.(*dto.ClaudeRequest)
+	if err := service.StampClaudeConversationSubject(c, req, info.GetChannelID(), info.UserId, claudeRequest); err != nil {
+		return nil, err
+	}
 	client, err := service.GetHttpClientWithProxySettings(info.ChannelSetting.Proxy, info.ChannelSetting)
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)

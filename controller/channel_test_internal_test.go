@@ -134,6 +134,21 @@ func TestMultiprotocolGatewayEndpointTypes(t *testing.T) {
 	assert.Equal(t, want, common.GetEndpointTypesByChannelType(constant.ChannelTypeSub2API, "gpt-5"))
 }
 
+func TestClaudeChannelProbeAllowsShortOutputWithoutTokenLimitRecovery(t *testing.T) {
+	channel := &model.Channel{Type: constant.ChannelTypeAnthropic}
+	endpoint := string(constant.EndpointTypeAnthropic)
+	for _, streaming := range []bool{false, true} {
+		probe, ok := buildTestRequest("claude-haiku-5-5", endpoint, channel, streaming).(*dto.ClaudeRequest)
+		require.True(t, ok)
+		require.NotNil(t, probe.MaxTokens)
+		require.NotNil(t, probe.Stream)
+		assert.Equal(t, uint(128), *probe.MaxTokens)
+		assert.Equal(t, streaming, *probe.Stream)
+		require.Len(t, probe.Messages, 1)
+		assert.Equal(t, "Reply with only OK.", probe.Messages[0].Content)
+	}
+}
+
 func TestCopyChannelRejectsInvalidLegacyProxySettings(t *testing.T) {
 	db := setupModelListControllerTestDB(t)
 	settingBytes, err := common.Marshal(dto.ChannelSettings{

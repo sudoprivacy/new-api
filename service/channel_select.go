@@ -19,10 +19,22 @@ type RetryParam struct {
 	Retry        *int
 	resetNextTry bool
 
-	ExhaustedChannels   []int
-	NonCapacityFailure  bool
-	coordinatedBindings map[int]string
-	TerminalError       *types.NewAPIError
+	ExhaustedChannels       []int
+	NonCapacityFailure      bool
+	coordinatedBindings     map[int]string
+	TerminalError           *types.NewAPIError
+	nativeAdmissionRefusals int
+}
+
+// RelayRetryIndex counts dispatches for request overrides even when a native
+// scheduler refused a previous dispatch before selecting an account.
+func (p *RetryParam) RelayRetryIndex() int {
+	return p.GetRetry() + p.nativeAdmissionRefusals
+}
+
+func (p *RetryParam) KeepRetryAfterNativeAdmission() {
+	p.nativeAdmissionRefusals++
+	p.ResetRetryNextTry()
 }
 
 func (p *RetryParam) GetRetry() int {
@@ -121,7 +133,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			}
 			logger.LogDebug(param.Ctx, "Auto selecting group: %s, priorityRetry: %d", autoGroup, priorityRetry)
 
-			channel, _ = model.GetRandomSatisfiedChannel(autoGroup, param.ModelName, priorityRetry, param.RequestPath, param.ExhaustedChannels...)
+			channel, _ = param.PickChannel(autoGroup, priorityRetry, param.ExhaustedChannels)
 			if channel == nil {
 				// Current group has no available channel for this model, try next group
 				// 当前分组没有该模型的可用渠道，尝试下一个分组
@@ -159,10 +171,28 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			break
 		}
 	} else {
-		channel, err = model.GetRandomSatisfiedChannel(param.TokenGroup, param.ModelName, param.GetRetry(), param.RequestPath, param.ExhaustedChannels...)
+		channel, err = param.PickChannel(param.TokenGroup, param.GetRetry(), param.ExhaustedChannels)
 		if err != nil {
 			return nil, param.TokenGroup, err
 		}
 	}
 	return channel, selectGroup, nil
+}
+
+// PickChannel applies the same request exclusions when the cooldown guard
+// needs to select another channel within the resolved group.
+func (p *RetryParam) PickChannel(group string, retry int, excluded []int) (*model.Channel, error) {
+	scope := model.ChannelCandidates{Excluded: excluded}
+	if routing := conversationRouting(p.Ctx); routing != nil {
+		scope.Only = routing.channels
+		channel, err := model.GetRandomSatisfiedChannelWithin(group, p.ModelName, retry, p.RequestPath, scope)
+		if channel != nil {
+			routing.required = true
+		}
+		if routing.required || err != nil {
+			return channel, err
+		}
+		scope.Only = nil
+	}
+	return model.GetRandomSatisfiedChannelWithin(group, p.ModelName, retry, p.RequestPath, scope)
 }

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"testing/iotest"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -159,6 +160,7 @@ func TestClaudeStreamDeliveryAndReceipt(t *testing.T) {
 					assert.NotContains(t, w.Body.String(), "[DONE]")
 				} else {
 					require.Nil(t, failure)
+					assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason)
 					if format == types.RelayFormatOpenAI {
 						assert.Contains(t, w.Body.String(), "[DONE]")
 					}
@@ -229,5 +231,168 @@ func TestIncidentBeforeFirstMessageReason(t *testing.T) {
 			require.True(t, types.IsSkipRetryError(err))
 			t.Logf("observed=%s reported=%d/%s usage=nil", ri.StreamStatus.EndReason, err.StatusCode, err.GetErrorCode())
 		})
+	}
+}
+
+func TestClaudeCommittedReplyUsesOnlyTrustedHopMetadata(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	const marker = "X-Sudoapi-Accounting-Source"
+	const start = `data: {"type":"message_start","message":{"id":"replayed","model":"claude-example","usage":{"input_tokens":0,"output_tokens":0}}}`
+	const text = `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"original saved reply"}}`
+	const stop = `data: {"type":"message_stop"}`
+	for _, tc := range []struct {
+		name     string
+		hop      string
+		stamped  bool
+		complete bool
+		replay   bool
+	}{
+		{"signed relay", "https://site.test/v1/messages", true, true, true},
+		{"signed relay interrupted before terminal usage", "https://site.test/v1/messages", true, false, true},
+		{"other upstream", "https://site.test/v1/messages", false, true, false},
+		{"non-TLS hop", "http://site.test/v1/messages", true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(out)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			c.Request.Header.Set(marker, "committed_reply")
+			upstream := httptest.NewRequest(http.MethodPost, tc.hop, nil)
+			if tc.stamped {
+				upstream.Header.Set("X-Sudorouter-Conversation-Subject", "fixture from the outgoing relay")
+			}
+			info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-example"}}
+			info.SetEstimatePromptTokens(42)
+			events := []string{start, text}
+			if tc.complete {
+				events = append(events, `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":0}}`, stop)
+			}
+			response := &http.Response{
+				StatusCode: http.StatusOK, Header: http.Header{marker: {"committed_reply"}}, Request: upstream,
+				Body: io.NopCloser(strings.NewReader(strings.Join(events, "\n\n") + "\n\n")),
+			}
+			usage, failure := ClaudeStreamHandler(c, response, info)
+			require.NotNil(t, usage)
+			require.Equal(t, tc.complete, failure == nil)
+			require.Equal(t, tc.replay, usage.CommittedReply)
+			require.Contains(t, out.Body.String(), "original saved reply")
+			require.Empty(t, out.Result().Header.Get(marker))
+			if tc.replay {
+				require.Zero(t, usage.TotalTokens)
+				require.False(t, usage.Partial)
+			} else {
+				require.Greater(t, usage.TotalTokens, 0)
+			}
+		})
+	}
+}
+
+func TestClaudeCommittedReplyRejectsRetryBeforeMessageStart(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	for _, stamped := range []bool{false, true} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		upstream := httptest.NewRequest(http.MethodPost, "https://site.test/v1/messages", nil)
+		if stamped {
+			upstream.Header.Set("X-Sudorouter-Conversation-Subject", "fixture from the outgoing relay")
+		}
+		response := &http.Response{
+			StatusCode: http.StatusOK, Header: http.Header{"X-Sudoapi-Accounting-Source": {"committed_reply"}}, Request: upstream,
+			Body: io.NopCloser(strings.NewReader("data: {\"type\":\"ping\"}\n\ndata: {\"type\":\"error\",\"error\":{\"type\":\"upstream_rate_limit\",\"message\":\"rate limited\"}}\n\n")),
+		}
+		info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-example"}}
+		usage, failure := ClaudeStreamHandler(c, response, info)
+		require.Nil(t, usage)
+		require.NotNil(t, failure)
+		require.Equal(t, http.StatusTooManyRequests, failure.StatusCode)
+		require.Equal(t, stamped, types.IsSkipRetryError(failure))
+	}
+}
+
+func TestClaudeCommittedReplyEventAfterProgress(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	const progress = `data: {"type":"ping","sudoapi_history":{"phase":"replaying","completed_turns":1,"total_turns":1}}`
+	const disposition = `data: {"type":"sudoapi_committed_reply"}`
+	const start = `data: {"type":"message_start","message":{"id":"msg_saved","model":"claude-example","usage":{"input_tokens":0,"output_tokens":0}}}`
+	for _, tc := range []struct {
+		name, hop, mode string
+		frames          []string
+		signed, valid   bool
+	}{
+		{"negotiated signed hop", "https", "sse-v1", []string{disposition, start}, true, true},
+		{"unnegotiated hop", "https", "", []string{disposition, start}, true, false},
+		{"unsigned hop", "https", "sse-v1", []string{disposition, start}, false, false},
+		{"plaintext hop", "http", "sse-v1", []string{disposition, start}, true, false},
+		{"model content already sent", "https", "sse-v1", []string{`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"unexpected content"}}`, disposition, start}, true, false},
+		{"late disposition", "https", "sse-v1", []string{start, disposition}, true, false},
+		{"duplicate disposition", "https", "sse-v1", []string{disposition, disposition, start}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(out)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			common.TrackSSEPrelude(c)
+			upstream := httptest.NewRequest(http.MethodPost, tc.hop+"://site.test/v1/messages", nil)
+			upstream.Header.Set("X-Sudoapi-Accounting-Mode", tc.mode)
+			if tc.signed {
+				upstream.Header.Set("X-Sudorouter-Conversation-Subject", "fixture signed by the relay")
+			}
+			frames := append([]string{progress}, tc.frames...)
+			frames = append(frames, `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"saved reply"}}`,
+				`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":0}}`, `data: {"type":"message_stop"}`)
+			response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Request: upstream,
+				Body: io.NopCloser(strings.NewReader(strings.Join(frames, "\n\n") + "\n\n"))}
+			info := &relaycommon.RelayInfo{DisablePing: true, RelayFormat: types.RelayFormatClaude,
+				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-example"}}
+			info.SetEstimatePromptTokens(42)
+			usage, failure := ClaudeStreamHandler(c, response, info)
+			require.NotContains(t, out.Body.String(), "sudoapi_committed_reply")
+			if !tc.valid {
+				require.NotNil(t, failure)
+				require.Nil(t, usage)
+				return
+			}
+			require.Nil(t, failure)
+			require.True(t, usage.CommittedReply)
+			require.Zero(t, usage.TotalTokens)
+			require.Contains(t, out.Body.String(), "saved reply")
+		})
+	}
+}
+
+func TestClaudeStoreAdmissionErrorPreservesStatusWithoutForwardingPrivateMetadata(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+
+	for _, started := range []bool{false, true} {
+		out := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(out)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		common.TrackSSEPrelude(c)
+		upstream := httptest.NewRequest(http.MethodPost, "https://site.test/v1/messages", nil)
+		upstream.Header.Set("X-Sudoapi-Accounting-Mode", "sse-v1")
+		upstream.Header.Set("X-Sudorouter-Conversation-Subject", "fixture signed by the relay")
+		frames := []string{`data: {"type":"ping"}`}
+		if started {
+			frames = append(frames, `data: {"type":"message_start","message":{"id":"msg_fixture","model":"claude-example","usage":{"input_tokens":4,"output_tokens":0}}}`)
+		}
+		frames = append(frames, `data: {"type":"error","sudoapi_admission_refused":true,"error":{"type":"conversation_store_unavailable","message":"checkpoint unavailable","code":503}}`)
+		response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Request: upstream,
+			Body: io.NopCloser(strings.NewReader(strings.Join(frames, "\n\n") + "\n\n"))}
+		info := &relaycommon.RelayInfo{DisablePing: true, RelayFormat: types.RelayFormatClaude,
+			ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-example"}}
+		usage, failure := ClaudeStreamHandler(c, response, info)
+		require.Nil(t, usage)
+		require.NotNil(t, failure)
+		require.Equal(t, http.StatusServiceUnavailable, failure.StatusCode)
+		require.Equal(t, started, types.IsSkipRetryError(failure))
+		require.NotContains(t, out.Body.String(), "sudoapi_admission_refused")
 	}
 }

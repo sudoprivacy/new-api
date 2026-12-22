@@ -69,6 +69,10 @@ func geminiRelayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewA
 }
 
 func Relay(c *gin.Context, relayFormat types.RelayFormat) {
+	// sudoapi: Preserve all Claude capability header values.
+	if beta := c.Request.Header.Values("Anthropic-Beta"); relayFormat == types.RelayFormatClaude && len(beta) > 1 {
+		c.Request.Header.Set("Anthropic-Beta", strings.Join(beta, ","))
+	}
 
 	requestId := c.GetString(common.RequestIdKey)
 	//group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
@@ -78,6 +82,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		newAPIError *types.NewAPIError
 		ws          *websocket.Conn
 	)
+	var bufferedResponse *claudeBufferedResponse
+	defer func() {
+		if bufferedResponse != nil {
+			bufferedResponse.finish()
+		}
+	}()
 
 	if relayFormat == types.RelayFormatOpenAIRealtime {
 		var err error
@@ -91,6 +101,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	defer func() {
 		if newAPIError != nil {
+			common.SetContextKey(c, constant.ContextKeyRelayFailed, true)
 			logger.LogError(c, fmt.Sprintf("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
 			newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
 			switch relayFormat {
@@ -114,10 +125,16 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		return
 	}
 
+	bufferedTransport := relayFormat == types.RelayFormatClaude && takeClaudeBufferedTransport(c.Request.Header)
 	relayInfo, err := relaycommon.GenRelayInfo(c, relayFormat, request, ws)
 	if err != nil {
 		newAPIError = types.NewError(err, types.ErrorCodeGenRelayInfoFailed)
 		return
+	}
+	if relayFormat == types.RelayFormatClaude && relayInfo.IsStream {
+		common.TrackSSEPrelude(c)
+	} else if bufferedTransport && !c.Writer.Written() {
+		bufferedResponse = startClaudeBufferedResponse(c, claudeBufferedProgressInterval)
 	}
 
 	needSensitiveCheck := setting.ShouldCheckPromptSensitive()
@@ -193,7 +210,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	defer func() { capacity.Finish(nil, false, false) }()
 relayAttempts:
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
-		relayInfo.RetryIndex = retryParam.GetRetry()
+		relayInfo.RetryIndex = retryParam.RelayRetryIndex()
 		channel, selectedCapacity, channelErr := channelWithNativeCapacity(c, relayInfo, retryParam)
 		capacity = selectedCapacity
 		if channelErr != nil {
@@ -246,7 +263,8 @@ relayAttempts:
 			newAPIError = relayHandler(c, relayInfo)
 		}
 
-		capacity.Finish(newAPIError, c.Writer.Written(), true)
+		replyStarted := c.Writer.Written() && !common.HasOnlySSEPrelude(c)
+		capacity.Finish(newAPIError, replyStarted, true)
 		capacity = nil
 
 		if newAPIError == nil {
@@ -259,9 +277,8 @@ relayAttempts:
 
 		processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError)
 
-		// sudoapi: Retry explicit admission failures against remaining authorized channels.
-		retryParam.RecordChannelFailure(c, newAPIError, channel.Id)
-		if !shouldRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry()) {
+		// sudoapi: Preserve inference retries across verified native admission refusals.
+		if !retryAfterRelayFailure(c, retryParam, newAPIError, channel.Id) {
 			break
 		}
 	}
@@ -298,11 +315,12 @@ func writeRelayError(c *gin.Context, format types.RelayFormat, apiError *types.N
 	streaming := c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream")
 	var payload gin.H
 	if format == types.RelayFormatClaude {
-		detail := apiError.ToClaudeError()
-		payload = gin.H{"type": "error", "error": detail}
-		// sudoapi: After a heartbeat, HTTP 200 is committed. Convey the status in the terminal event.
+		payload = gin.H{"type": "error"}
+		// sudoapi: Preserve retry guidance on final Claude errors.
 		if streaming {
-			payload["error"] = gin.H{"type": detail.Type, "message": detail.Message, "code": apiError.StatusCode}
+			payload["error"] = service.ClaudeTerminalStreamError(c, apiError)
+		} else {
+			payload["error"] = apiError.ToClaudeError()
 		}
 	} else {
 		payload = gin.H{"error": apiError.ToOpenAIError()}
@@ -323,6 +341,10 @@ func writeRelayError(c *gin.Context, format types.RelayFormat, apiError *types.N
 	}
 	// SetEventStreamHeaders may have run without writing the first heartbeat.
 	// Preserve the upstream HTTP status and JSON error in that case.
+	if format == types.RelayFormatClaude {
+		// sudoapi: Preserve retry guidance on the final Claude HTTP error.
+		service.WriteClaudeRetryHeaders(c, apiError)
+	}
 	c.Header("Content-Type", "application/json; charset=utf-8")
 	c.Writer.Header().Del("Transfer-Encoding")
 	c.JSON(apiError.StatusCode, payload)
@@ -405,15 +427,17 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 	return channel, nil
 }
 
-func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) bool {
-	if openaiErr == nil || c.Writer.Written() {
+func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int, retrySignedSession bool) bool {
+	if openaiErr == nil || (c.Request != nil && c.Request.Context().Err() != nil) ||
+		(c.Writer.Written() && !service.CanRetryAfterClaudePrelude(c, openaiErr)) {
 		return false
 	}
 	if service.ShouldSkipRetryAfterChannelAffinityFailure(c) {
 		return false
 	}
-	// sudoapi: A busy conversation cannot admit another concurrent copy.
-	if openaiErr.StatusCode == http.StatusConflict && openaiErr.ToOpenAIError().Type == "conversation_in_progress" {
+	// sudoapi: Retrying cannot repair a conflicting binding or admit a second writer.
+	if service.IsSessionBackendConflict(openaiErr) ||
+		(openaiErr.StatusCode == http.StatusConflict && openaiErr.ToOpenAIError().Type == "conversation_in_progress") {
 		return false
 	}
 	// An upstream Claude type is free text and can also start with "channel:".
@@ -439,7 +463,7 @@ func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) b
 	if operation_setting.IsAlwaysSkipRetryCode(openaiErr.GetErrorCode()) {
 		return false
 	}
-	return service.IsNativeModelUnavailable(c, openaiErr) || operation_setting.ShouldRetryByStatusCode(code)
+	return retrySignedSession || operation_setting.ShouldRetryByStatusCode(code)
 }
 
 func processChannelError(c *gin.Context, channelError types.ChannelError, err *types.NewAPIError) {

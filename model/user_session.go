@@ -174,7 +174,7 @@ func CountActiveUserSessions(userID int, now int64) (int64, error) {
 		now = time.Now().Unix()
 	}
 	var count int64
-	err := DB.Model(&UserSession{}).
+	err := withUserSessionActivity(DB.Model(&UserSession{}), now).
 		Where("user_id = ? AND status = ? AND expires_at > ?", userID, UserSessionStatusActive, now).
 		Count(&count).Error
 	return count, err
@@ -236,6 +236,9 @@ func GetUserSessionCached(sid string) (*UserSession, error) {
 		}
 		return nil, ErrUserSessionInactive
 	}
+	if sessionIdleAt(session.LastActiveAt, now) {
+		return nil, ErrUserSessionInactive
+	}
 	if common.RedisEnabled {
 		if err := writeUserSessionCache(session.cacheEntry(), cacheDeadline); err != nil {
 			if errors.Is(err, errUserSessionCacheObservationStale) {
@@ -261,8 +264,13 @@ func getUserSessionCache(sid string) (*userSessionCacheEntry, error) {
 	if entry.CacheSchema != userSessionCacheSchema || entry.SID != sid || entry.UserID <= 0 || entry.Version <= 0 || entry.UserAuthVersion <= 0 {
 		return nil, fmt.Errorf("user session cache schema is stale")
 	}
-	if entry.Status != UserSessionStatusActive || entry.RevokedAt != 0 || entry.ExpiresAt <= time.Now().Unix() {
+	now := time.Now().Unix()
+	if entry.Status != UserSessionStatusActive || entry.RevokedAt != 0 || entry.ExpiresAt <= now {
 		return nil, ErrUserSessionInactive
+	}
+	// A concurrent refresh can have a newer activity timestamp in the database.
+	if sessionIdleAt(entry.LastActiveAt, now) {
+		return nil, errUserSessionCacheObservationStale
 	}
 	return &entry, nil
 }
@@ -360,14 +368,15 @@ func confirmUserSessionActiveSnapshot(session *UserSession) error {
 		return ErrUserSessionInvalid
 	}
 	var count int64
-	err := DB.Model(&UserSession{}).
+	now := time.Now().Unix()
+	err := withUserSessionActivity(DB.Model(&UserSession{}), now).
 		Where(
 			"sid = ? AND user_id = ? AND status = ? AND revoked_at = ? AND expires_at > ? AND version = ? AND user_auth_version = ?",
 			session.SID,
 			session.UserID,
 			UserSessionStatusActive,
 			0,
-			time.Now().Unix(),
+			now,
 			session.Version,
 			session.UserAuthVersion,
 		).
@@ -409,7 +418,7 @@ func ListActiveUserSessions(userID int, currentSID string, now int64) ([]UserSes
 	sessions := make([]UserSession, 0, userSessionListLimit)
 	if currentSID != "" {
 		var current []UserSession
-		if err := DB.Where(
+		if err := withUserSessionActivity(DB, now).Where(
 			"user_id = ? AND user_auth_version = ? AND status = ? AND expires_at > ? AND sid = ?",
 			userID,
 			authVersion,
@@ -425,7 +434,7 @@ func ListActiveUserSessions(userID int, currentSID string, now int64) ([]UserSes
 	}
 	remainingLimit := userSessionListLimit - len(sessions)
 
-	otherQuery := DB.Where(
+	otherQuery := withUserSessionActivity(DB, now).Where(
 		"user_id = ? AND user_auth_version = ? AND status = ? AND expires_at > ?",
 		userID,
 		authVersion,
@@ -465,12 +474,13 @@ func RotateUserSessionRefresh(userID int, sid, presentedHash, nextHash string, n
 		if err := DB.Where("sid = ? AND user_id = ?", sid, userID).First(&session).Error; err != nil {
 			return nil, err
 		}
-		if session.Status != UserSessionStatusActive || session.RevokedAt != 0 || session.ExpiresAt <= now {
+		if session.Status != UserSessionStatusActive || session.RevokedAt != 0 || session.ExpiresAt <= now ||
+			sessionIdleAt(session.LastActiveAt, now) {
 			return nil, ErrUserSessionInactive
 		}
 
 		if hmac.Equal([]byte(session.RefreshHash), []byte(presentedHash)) {
-			result := DB.Model(&UserSession{}).
+			result := withUserSessionActivity(DB.Model(&UserSession{}), now).
 				Where("sid = ? AND user_id = ? AND status = ? AND revoked_at = ? AND expires_at > ? AND refresh_hash = ?",
 					sid, userID, UserSessionStatusActive, 0, now, presentedHash).
 				Updates(map[string]interface{}{
@@ -664,7 +674,7 @@ func AdvanceUserSessionAuthVersion(userID int, sid string, expectedSessionVersio
 		if err := lockForUpdate(tx).Where("sid = ? AND user_id = ?", sid, userID).First(&session).Error; err != nil {
 			return err
 		}
-		if session.Status != UserSessionStatusActive || session.ExpiresAt <= now ||
+		if session.Status != UserSessionStatusActive || session.ExpiresAt <= now || sessionIdleAt(session.LastActiveAt, now) ||
 			session.Version != expectedSessionVersion || session.UserAuthVersion != expectedUserAuthVersion {
 			return ErrUserSessionInactive
 		}

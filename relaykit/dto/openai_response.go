@@ -248,6 +248,10 @@ type Usage struct {
 
 	// Partial marks a usage snapshot obtained without a complete upstream result.
 	Partial bool `json:"-"`
+
+	// CommittedReply is set only by a relay that authenticated the upstream
+	// replay disposition. Redelivery does not settle model or tool work.
+	CommittedReply bool `json:"-"`
 }
 
 type OpenAIVideoResponse struct {

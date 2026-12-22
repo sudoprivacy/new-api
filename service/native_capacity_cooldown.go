@@ -21,6 +21,11 @@ import (
 	"github.com/google/uuid"
 )
 
+const (
+	nativePoolScope  = "1"
+	nativeModelScope = "2"
+)
+
 // Both keys share a Redis cluster slot. Redis' TIME keeps replica clocks out
 // of the decision. A quiet pool stays gated until a successful real trial.
 // Only the trial lease expires. PERSIST upgrades gates written with an old TTL.
@@ -59,8 +64,7 @@ for i, k in ipairs(KEYS) do
         redis.call('HSET', k, 'delay', delay, 'until', now+delay, 'owner', '')
         redis.call('PERSIST', k)
     elseif ours and (op == 'success' or (i == 1 and op == '2')) then
-        -- A model-only refusal proves the credential has accounts again.
-        -- Retire the pool gate only if this request owns its half-open lease.
+        -- A model-only refusal proves that the native pool has recovered.
         redis.call('DEL', k)
     elseif ours and op ~= 'renew' then
         redis.call('HSET', k, 'owner', '', 'until', now+30000)
@@ -110,35 +114,50 @@ func nativeCapacityOriginAllowed(id int, origin string) bool {
 	return configuredCapacityOrigins()[id] == origin
 }
 
-// A native diagnosis applies only to the same credential and reviewed route.
-func nativeCapacityBinding(c *gin.Context) string {
-	if c == nil || c.Request == nil || c.Request.URL == nil {
+func managedNativeCapacityOrigin(c *gin.Context, channelID int) string {
+	origin := strings.TrimRight(common.GetContextKeyString(c, constant.ContextKeyChannelBaseUrl), "/")
+	if channelID <= 0 || c.GetInt("channel_type") != constant.ChannelTypeAnthropic ||
+		!strings.HasPrefix(origin, "https://") || !nativeCapacityOriginAllowed(channelID, origin) {
 		return ""
 	}
-	origin := strings.TrimRight(common.GetContextKeyString(c, constant.ContextKeyChannelBaseUrl), "/")
-	key := common.GetContextKeyString(c, constant.ContextKeyChannelKey)
-	if key == "" || !strings.HasPrefix(origin, "https://") || c.GetInt("channel_type") != constant.ChannelTypeAnthropic ||
-		!nativeCapacityOriginAllowed(c.GetInt("channel_id"), origin) {
-		return ""
+	return origin
+}
+
+func nativeCapacityRoute(c *gin.Context) bool {
+	if c.Request == nil || c.Request.Method != http.MethodPost {
+		return false
 	}
 	switch c.Request.URL.Path {
 	case "/v1/messages", "/v1/chat/completions", "/v1/responses":
-		return resetChannelBinding(origin, key)
+		return true
 	default:
-		return ""
+		return false
 	}
 }
 
+func managedNativeCapacityScope(c *gin.Context, failure *types.NewAPIError, channelID int) string {
+	scope := nativeCapacityScope(failure)
+	if scope == "" || !nativeCapacityRoute(c) || managedNativeCapacityOrigin(c, channelID) == "" ||
+		common.GetContextKeyString(c, constant.ContextKeyChannelKey) == "" {
+		return ""
+	}
+	return scope
+}
+
+// Opt in only known native origins. Scope always includes the actual native
+// credential. Two private accounts on the same host cannot poison each other.
 func BeginNativeCapacityAttempt(c *gin.Context, model string) (*NativeCapacityAttempt, bool) {
-	if !common.RedisEnabled || common.RDB == nil || model == "" {
+	if !common.RedisEnabled || common.RDB == nil || model == "" || !nativeCapacityRoute(c) {
 		return nil, true
 	}
-	binding := nativeCapacityBinding(c)
-	if binding == "" {
+	channelID := c.GetInt("channel_id")
+	origin := managedNativeCapacityOrigin(c, channelID)
+	key := common.GetContextKeyString(c, constant.ContextKeyChannelKey)
+	if origin == "" || key == "" {
 		return nil, true
 	}
-	prefix := "native-capacity:{" + binding + "}:"
-	attempt := &NativeCapacityAttempt{keys: []string{prefix + "pool", prefix + "model:" + resetChannelBinding(strconv.Itoa(c.GetInt("channel_id")), model)}, id: uuid.NewString()}
+	prefix := "native-capacity:{" + resetChannelBinding(origin, key) + "}:"
+	attempt := &NativeCapacityAttempt{keys: []string{prefix + "pool", prefix + "model:" + resetChannelBinding(strconv.Itoa(channelID), model)}, id: uuid.NewString()}
 	state, err := attempt.run(c.Request.Context(), "admit")
 	if err != nil {
 		// The native scheduler remains authoritative on a cache outage.
@@ -176,40 +195,60 @@ func (a *NativeCapacityAttempt) keepLease(ctx context.Context) {
 	}
 }
 
-// Only the native scheduler can establish scope. The generic public 503 is
-// also emitted for failed affinity, restrictions and lookup failures.
+// SudoAPI emits these codes only before upstream dispatch for the selected pool.
 func nativeCapacityScope(failure *types.NewAPIError) string {
 	if failure == nil {
 		return ""
 	}
+	upstream, ok := failure.RelayError.(types.OpenAIError)
+	if !ok {
+		return ""
+	}
 	switch failure.GetErrorCode() {
 	case "native_pool_empty":
-		if failure.StatusCode == http.StatusServiceUnavailable && failure.ToOpenAIError().Type == "api_error" {
-			return "1"
+		if failure.StatusCode == http.StatusServiceUnavailable && upstream.Type == "api_error" {
+			return nativePoolScope
 		}
 	case "native_model_unavailable":
-		kind := failure.ToOpenAIError().Type
-		if (failure.StatusCode == http.StatusNotFound && kind == "model_not_found") ||
-			(failure.StatusCode == http.StatusServiceUnavailable && kind == "api_error") {
-			return "2"
+		if (failure.StatusCode == http.StatusNotFound && upstream.Type == "model_not_found") ||
+			(failure.StatusCode == http.StatusServiceUnavailable && upstream.Type == "api_error") {
+			return nativeModelScope
 		}
 	}
 	return ""
 }
 
-func IsNativeModelUnavailable(c *gin.Context, failure *types.NewAPIError) bool {
-	return nativeCapacityScope(failure) == "2" && nativeCapacityBinding(c) != ""
+// A recoverable capacity refusal gates attempts instead of disabling the channel.
+func ShouldDisableRelayChannel(c *gin.Context, failure *types.NewAPIError) bool {
+	return ShouldDisableChannel(failure) && managedNativeCapacityScope(c, failure, c.GetInt("channel_id")) == ""
 }
 
-// Recoverable native capacity uses a half-open trial instead of disabling the
-// route indefinitely, even if an operator generally auto-disables HTTP 503s.
-func ShouldDisableRelayChannel(c *gin.Context, failure *types.NewAPIError) bool {
-	return ShouldDisableChannel(failure) && (nativeCapacityScope(failure) == "" || nativeCapacityBinding(c) == "")
+// IsNewManagedClaudeCapacityRefusal is limited to the native scheduler's
+// exact failure forms. Every skipped charge must exhaust a new channel in
+// the same explicit group. Cross-group retry uses its own counter semantics.
+func (p *RetryParam) IsNewManagedClaudeCapacityRefusal(failure *types.NewAPIError, channelID int) bool {
+	c := p.Ctx
+	if c.Request == nil || c.Request.Method != http.MethodPost || p.RequestPath != "/v1/messages" ||
+		p.TokenGroup == "" || p.TokenGroup == "auto" || channelID <= 0 ||
+		slices.Contains(p.ExhaustedChannels, channelID) {
+		return false
+	}
+	if managedNativeCapacityScope(c, failure, channelID) != "" {
+		return true
+	}
+	// Keep the retry budget compatible with gateways still on the older response contract.
+	if !isNativeAdmissionFailure(failure) || managedNativeCapacityOrigin(c, channelID) == "" {
+		return false
+	}
+	message := failure.ToClaudeError().Message
+	return message == "No available accounts: no schedulable capacity" ||
+		message == "No available accounts: no available accounts supporting model: "+p.ModelName
 }
 
 // Finish is called once for each acquired attempt, including local errors
 // before dispatch. Only explicit pre-admission capacity evidence opens a gate.
-func (a *NativeCapacityAttempt) Finish(failure *types.NewAPIError, committed, dispatched bool) {
+// Response headers and transport-only SSE writes do not start a model reply.
+func (a *NativeCapacityAttempt) Finish(failure *types.NewAPIError, replyStarted, dispatched bool) {
 	if a == nil {
 		return
 	}
@@ -217,7 +256,7 @@ func (a *NativeCapacityAttempt) Finish(failure *types.NewAPIError, committed, di
 		close(a.stop)
 	}
 	op := ""
-	if dispatched && !committed {
+	if dispatched && !replyStarted && !types.IsSkipRetryError(failure) {
 		op = nativeCapacityScope(failure)
 	}
 	if op == "" && a.trial {

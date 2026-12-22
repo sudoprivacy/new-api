@@ -125,6 +125,7 @@ func TestNativeCapacityDoesNotPermanentlyDisableTheChannel(t *testing.T) {
 	t.Setenv("SUDOAPI_CAPACITY_COOLDOWN_ORIGINS", "https://native.test")
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+	c.Set("channel_id", 110)
 	c.Set("channel_type", constant.ChannelTypeAnthropic)
 	common.SetContextKey(c, constant.ContextKeyChannelKey, "fixture")
 	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://native.test")
