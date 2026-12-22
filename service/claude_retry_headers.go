@@ -22,7 +22,7 @@ type claudeRetryHeaders struct {
 // DecodeClaudeHTTPError keeps upstream retry guidance attached to this
 // attempt. The router may ultimately expose a different attempt or succeed.
 func DecodeClaudeHTTPError(c *gin.Context, response *http.Response, statusMapping string) *types.NewAPIError {
-	apiError := RelayErrorHandler(c.Request.Context(), response, false)
+	apiError := relayErrorHandler(c.Request.Context(), response, false, types.RelayFormatClaude)
 	RecordClaudeAdmissionRefusal(c, response, apiError)
 	logClaudeSafeguardsNegotiation(c, response, apiError)
 	ResetStatusCode(apiError, statusMapping)

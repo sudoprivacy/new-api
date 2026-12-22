@@ -85,6 +85,10 @@ func ClaudeErrorWrapperLocal(err error, code string, statusCode int) *dto.Claude
 }
 
 func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (newApiErr *types.NewAPIError) {
+	return relayErrorHandler(ctx, resp, showBodyWhenFail, types.RelayFormatOpenAI)
+}
+
+func relayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool, format types.RelayFormat) (newApiErr *types.NewAPIError) {
 	newApiErr = types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
 
 	responseBody, err := io.ReadAll(resp.Body)
@@ -92,7 +96,10 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		return
 	}
 	CloseResponseBodyGracefully(resp)
-	var errResponse dto.GeneralErrorResponse
+	var errResponse struct {
+		dto.GeneralErrorResponse
+		Type json.RawMessage `json:"type"`
+	}
 	responseBodyText := string(responseBody)
 	responseBodyPreview := common.LocalLogPreview(responseBodyText)
 	buildErrWithBody := func(message string) error {
@@ -117,7 +124,13 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		// General format error (OpenAI, Anthropic, Gemini, etc.)
 		oaiError := errResponse.TryToOpenAIError()
 		if oaiError != nil {
-			newApiErr = types.WithOpenAIError(*oaiError, resp.StatusCode)
+			if format == types.RelayFormatClaude && string(errResponse.Type) == `"error"` && oaiError.Code == nil && oaiError.Type != "" {
+				// A native Messages error names its failure in type. Keep an explicit
+				// code when present, since managed gateways use it for capacity scope.
+				newApiErr = types.WithClaudeError(types.ClaudeError{Type: oaiError.Type, Message: oaiError.Message}, resp.StatusCode)
+			} else {
+				newApiErr = types.WithOpenAIError(*oaiError, resp.StatusCode)
+			}
 			if showBodyWhenFail {
 				newApiErr.Err = buildErrWithBody(newApiErr.Error())
 			}

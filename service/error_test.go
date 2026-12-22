@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -14,6 +15,52 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDecodeClaudeHTTPErrorPreservesNativeFailureType(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		body       string
+		status     int
+		code       types.ErrorCode
+		kind       types.ErrorType
+		publicType string
+	}{
+		{
+			name:   "native output limit",
+			body:   `{"type":"error","error":{"type":"upstream_output_limit","message":"Claude reached the requested output limit before it completed this response."}}`,
+			status: http.StatusBadRequest, code: "upstream_output_limit", kind: types.ErrorTypeClaudeError,
+			publicType: "upstream_output_limit",
+		},
+		{
+			name:   "explicit native capacity code",
+			body:   `{"type":"error","error":{"type":"api_error","code":"native_pool_empty","message":"No available accounts: no available accounts"}}`,
+			status: http.StatusServiceUnavailable, code: "native_pool_empty", kind: types.ErrorTypeOpenAIError,
+			publicType: "native_pool_empty",
+		},
+		{
+			name:   "generic adapter error without a Claude envelope",
+			body:   `{"error":{"type":"invalid_request_error","message":"The request is invalid"}}`,
+			status: http.StatusBadRequest, code: "unknown_error", kind: types.ErrorTypeOpenAIError,
+			publicType: "invalid_request_error",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			failure := DecodeClaudeHTTPError(c, &http.Response{
+				StatusCode: tc.status,
+				Header:     http.Header{"X-Should-Retry": {"false"}},
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+			}, "")
+			require.Equal(t, tc.code, failure.GetErrorCode())
+			require.Equal(t, tc.kind, failure.GetErrorType())
+			require.Equal(t, tc.status, failure.StatusCode)
+			require.Equal(t, tc.publicType, failure.ToClaudeError().Type)
+			WriteClaudeRetryHeaders(c, failure)
+			require.Equal(t, "false", c.Writer.Header().Get("X-Should-Retry"))
+		})
+	}
+}
 
 func TestResetStatusCode(t *testing.T) {
 	t.Parallel()
