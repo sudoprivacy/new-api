@@ -31,6 +31,10 @@ func TestClaudeCapabilityRefusalChatCompletion(t *testing.T) {
 		}{
 			{"try another authorized channel", true, http.StatusServiceUnavailable, "backend_capability_unavailable", http.StatusOK},
 			{"one attempt without an authorized alternative", false, http.StatusServiceUnavailable, "backend_capability_unavailable", http.StatusServiceUnavailable},
+			{"unavailable model uses another authorized channel", true, http.StatusServiceUnavailable, "model_not_found", http.StatusOK},
+			{"unavailable model is tried once without an alternate", false, http.StatusServiceUnavailable, "model_not_found", http.StatusServiceUnavailable},
+			{"not found uses another authorized channel when retryable", true, http.StatusNotFound, "model_not_found", http.StatusOK},
+			{"not found is preserved without an alternate", false, http.StatusNotFound, "model_not_found", http.StatusNotFound},
 			{"preserve provider validation errors", true, http.StatusBadRequest, "invalid_request_error", http.StatusBadRequest},
 		} {
 			t.Run(fmt.Sprintf("memory_%t/%s", memory, test.name), func(t *testing.T) {

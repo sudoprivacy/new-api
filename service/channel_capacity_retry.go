@@ -42,11 +42,11 @@ func RecordClaudeStreamAdmissionRefusal(c *gin.Context, resp *http.Response, err
 // value allows a header-only session rejected before admission to try a signed channel.
 func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError, channelID int) bool {
 	admission := isNativeAdmissionFailure(err)
-	capabilityRefusal := !c.Writer.Written() && isNativeCapabilityRefusal(p.RequestPath, err)
+	capabilityRefusal := !c.Writer.Written() && isChannelCapabilityRefusal(p.RequestPath, err)
 	keepTerminal := isChannelCapacity429(p.TerminalError) || isClaudeCheckpointRejection(p.TerminalError) ||
 		isClaudeCheckpointsDisabled(c, p.TerminalError) ||
 		isClaudeSDKHopFailure(p.RequestPath, p.TerminalError) ||
-		isNativeCapabilityRefusal(p.RequestPath, p.TerminalError) ||
+		isChannelCapabilityRefusal(p.RequestPath, p.TerminalError) ||
 		(requiresSignedClaudeChannel(c) && isClaudeConversationStoreUnavailable(p.TerminalError))
 	if (!admission && !capabilityRefusal) || !keepTerminal || types.IsSkipRetryError(err) {
 		p.TerminalError = err
@@ -193,12 +193,20 @@ func isClaudeCheckpointsDisabled(c *gin.Context, err *types.NewAPIError) bool {
 		err.ToClaudeError().Type == "checkpoints_disabled"
 }
 
-// Native capability varies by request. A rejected hop is skipped for this
-// request without changing the shared capacity or affinity state.
-func isNativeCapabilityRefusal(path string, err *types.NewAPIError) bool {
-	return (path == "/v1/messages" || path == "/v1/chat/completions") &&
-		err != nil && err.StatusCode == http.StatusServiceUnavailable &&
-		err.GetErrorCode() == "backend_capability_unavailable"
+// A channel can reject a model or capability while staying available for
+// other requests. Keep the exclusion within the current request.
+func isChannelCapabilityRefusal(path string, err *types.NewAPIError) bool {
+	if err == nil || (path != "/v1/messages" && path != "/v1/chat/completions") {
+		return false
+	}
+	switch err.GetErrorCode() {
+	case "backend_capability_unavailable":
+		return err.StatusCode == http.StatusServiceUnavailable
+	case types.ErrorCodeModelNotFound:
+		return err.StatusCode == http.StatusNotFound || err.StatusCode == http.StatusServiceUnavailable
+	default:
+		return false
+	}
 }
 
 func isNativeAdmissionFailure(err *types.NewAPIError) bool {
