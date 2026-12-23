@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/google/uuid"
 )
 
@@ -18,6 +19,26 @@ func claudeCallerSessionIDs(headers http.Header) []string {
 	// OpenCode sends this affinity ID alongside X-Session-ID. Its separate
 	// X-OpenCode-Session-ID identifies the current child on a fork.
 	return headers.Values("X-OpenCode-Session")
+}
+
+// OpenCode identifies the whole fork tree for routing and sends the active
+// branch separately. Use the branch for checkpoints when its affinity agrees
+// with the original caller identity.
+func openCodeCheckpointID(headers http.Header, root string) (string, error) {
+	affinity := headers.Values("X-OpenCode-Session")
+	branches := headers.Values("X-OpenCode-Session-ID")
+	if root == "" || len(affinity) != 1 || canonicalClaudeConversationID(affinity[0], true) != root || len(branches) == 0 ||
+		len(headers.Values("X-Claude-Code-Agent-Id")) != 0 || len(headers.Values("X-Claude-Code-Parent-Agent-Id")) != 0 {
+		return root, nil
+	}
+	if len(branches) == 1 && !strings.Contains(branches[0], ",") {
+		if branch := canonicalClaudeConversationID(branches[0], true); branch != "" {
+			return branch, nil
+		}
+	}
+	return "", types.WithClaudeError(types.ClaudeError{
+		Type: "invalid_request_error", Message: "Provide one valid OpenCode branch ID in X-OpenCode-Session-ID.",
+	}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 }
 
 var claudeLegacyConversationMetadata = regexp.MustCompile(`^user_[a-fA-F0-9]{64}_account_[a-fA-F0-9-]*_session_[a-fA-F0-9-]{36}$`)
