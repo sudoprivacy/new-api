@@ -260,7 +260,6 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		return claudeInfo.Usage, failure
 	}
 	HandleStreamFinalResponse(c, info, claudeInfo)
-	service.CommitClaudeSDKSession(c, resp)
 	return claudeInfo.Usage, nil
 }
 
@@ -342,6 +341,5 @@ func ClaudeHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayI
 	if handleErr != nil {
 		return nil, handleErr
 	}
-	service.CommitClaudeSDKSession(c, resp)
 	return claudeInfo.Usage, nil
 }

@@ -43,7 +43,6 @@ func prepareMessages(c *gin.Context, info *relaycommon.RelayInfo, body io.Reader
 		}
 	}
 
-	var toolNames []string
 	if raw := request["tools"]; common.GetJsonType(raw) == "array" {
 		var tools []object
 		if err := common.Unmarshal(raw, &tools); err != nil {
@@ -52,7 +51,6 @@ func prepareMessages(c *gin.Context, info *relaycommon.RelayInfo, body io.Reader
 		for _, tool := range tools {
 			delete(tool, "eager_input_streaming")
 			delete(tool, "cache_control")
-			toolNames = append(toolNames, common.JsonRawMessageToString(tool["name"]))
 		}
 		encoded, err := common.Marshal(tools)
 		if err != nil {
@@ -99,11 +97,9 @@ func prepareMessages(c *gin.Context, info *relaycommon.RelayInfo, body io.Reader
 			return nil, err
 		}
 	}
-	metadata, err := service.ClaudeSDKMetadata(c, info, request["metadata"], toolNames, kept[0], len(kept) == 1)
-	if err != nil {
+	if err := service.PrepareClaudeSDKConversation(c, info, request["metadata"]); err != nil {
 		return nil, err
 	}
-	request["metadata"] = metadata
 	return common.Marshal(request)
 }
 

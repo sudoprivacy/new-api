@@ -85,7 +85,7 @@ func TestClaudeSDKRejectsAmbiguousCallerBeforeDispatch(t *testing.T) {
 	}
 }
 
-func TestClaudeSDKOnlySuccessfulRepliesBindOpening(t *testing.T) {
+func TestClaudeSDKMessagesWithoutIDKeepRequestsIndependent(t *testing.T) {
 	cache := miniredis.RunT(t)
 	previous, enabled := common.RDB, common.RedisEnabled
 	timeout := constant.StreamingTimeout
@@ -113,7 +113,7 @@ func TestClaudeSDKOnlySuccessfulRepliesBindOpening(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	turn := func(key string, continuation bool) string {
+	turn := func(key string, continuation bool) {
 		t.Helper()
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
@@ -130,11 +130,11 @@ func TestClaudeSDKOnlySuccessfulRepliesBindOpening(t *testing.T) {
 		require.NoError(t, err)
 		resp := out.(*http.Response)
 		id := resp.Request.Header.Get("X-Session-ID")
-		require.NotEmpty(t, id)
+		assert.Empty(t, id)
 		if key == "busy" {
 			defer resp.Body.Close()
 			require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
-			return id
+			return
 		}
 		_, failure := a.DoResponse(c, resp, info)
 		if key == "interrupted" {
@@ -142,14 +142,14 @@ func TestClaudeSDKOnlySuccessfulRepliesBindOpening(t *testing.T) {
 		} else {
 			require.Nil(t, failure)
 		}
-		return id
+		return
 	}
-	first := turn("ok", false)
-	assert.NotEqual(t, first, turn("busy", false))
-	assert.Equal(t, first, turn("ok", true))
-	assert.NotEqual(t, first, turn("interrupted", false))
-	assert.Equal(t, first, turn("ok", true))
-	fresh := turn("stream", false)
-	assert.NotEqual(t, first, fresh)
-	assert.Equal(t, fresh, turn("ok", true))
+	turn("ok", false)
+	turn("ok", false)
+	turn("ok", true)
+	turn("busy", false)
+	turn("interrupted", false)
+	turn("stream", false)
+	turn("ok", true)
+	assert.Empty(t, cache.Keys())
 }
