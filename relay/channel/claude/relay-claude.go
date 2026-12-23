@@ -200,7 +200,8 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	}
 	var err *types.NewAPIError
 	var messageStarted, messageStopped, inputReported, outputReported, terminalUsageReported bool
-	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+	// sudoapi: Measure Claude response timing from model content.
+	helper.StreamScannerWithResponseFilter(c, resp, info, claudeFrameHasModelContent, func(data string, sr *helper.StreamResult) {
 		var frame dto.ClaudeResponse
 		if err = decodeClaudeStreamFrame(data, &frame); err != nil {
 			sr.Stop(err)

@@ -76,6 +76,19 @@ func ExtendWriteDeadline(c *gin.Context) {
 }
 
 func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(data string, sr *StreamResult)) {
+	scanStream(c, resp, info, nil, dataHandler)
+}
+
+// sudoapi: Measure Claude response timing from model content.
+// StreamScannerWithResponseFilter forwards every frame, and measures the first
+// response only on a frame accepted by the caller's protocol.
+func StreamScannerWithResponseFilter(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo,
+	isResponse func(string) bool, dataHandler func(string, *StreamResult)) {
+	scanStream(c, resp, info, isResponse, dataHandler)
+}
+
+func scanStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo,
+	isResponse func(string) bool, dataHandler func(string, *StreamResult)) {
 
 	if resp == nil || dataHandler == nil {
 		return
@@ -266,7 +279,9 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 				continue
 			}
 			if !strings.HasPrefix(data, "[DONE]") {
-				info.SetFirstResponseTime()
+				if isResponse == nil || (!info.HasSendResponse() && isResponse(data)) {
+					info.SetFirstResponseTime()
+				}
 				info.ReceivedResponseCount++
 
 				select {
