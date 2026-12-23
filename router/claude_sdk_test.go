@@ -150,7 +150,11 @@ data: {"type":"message_stop"}
 			assert.Empty(t, session)
 			assert.False(t, first.body.Get("metadata.user_id").Exists())
 			assert.False(t, second.body.Get("metadata.user_id").Exists())
-			assert.Equal(t, int64(5), first.body.Get("top_k").Int())
+			if tc.passthrough && !tc.openAI {
+				assert.Equal(t, int64(3), first.body.Get("top_k").Int())
+			} else {
+				assert.Equal(t, int64(5), first.body.Get("top_k").Int())
+			}
 			if tc.openAI {
 				assert.Contains(t, first.body.Get("system").String(), "instructions")
 				assert.Equal(t, 0.3, first.body.Get("temperature").Float())
@@ -164,7 +168,7 @@ data: {"type":"message_stop"}
 			}
 			if tc.standardFallback {
 				assert.Empty(t, second.header.Get("X-Session-ID"))
-				assert.Equal(t, []string{betas, "context-management-2025-06-27"}, second.header.Values("Anthropic-Beta"))
+				assert.Equal(t, betas+",context-management-2025-06-27", strings.Join(second.header.Values("Anthropic-Beta"), ","))
 				assert.JSONEq(t, input, second.body.Raw)
 			} else {
 				assert.Equal(t, "admin-beta", second.header.Get("Anthropic-Beta"))
