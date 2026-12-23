@@ -144,13 +144,16 @@ func StampClaudeConversationSubject(c *gin.Context, req *http.Request, channelID
 	}
 	headerOnly := claude != nil && len(claudeCallerSessionIDs(caller)) != 0 && metadata.id == ""
 	c.Set(claudeHeaderSessionContext, headerOnly)
-	// Classify the original caller for routing, then sign the SDK wire identity.
-	if c.GetInt("channel_type") == constant.ChannelTypeClaudeSDK {
-		if session := c.GetString(claudeSDKSessionKey); session != "" {
+	// Routing always uses the original caller. Carry the SDK root only to
+	// compatible signed retries, signing each attempt with its own credential.
+	if session := currentClaudeSDKSession(c); session != nil {
+		kind := c.GetInt("channel_type")
+		if kind == constant.ChannelTypeClaudeSDK || kind == constant.ChannelTypeAnthropic &&
+			claudeConversationSubjects.applies(req.Method, req.URL.Path, channelID, headerOnly) {
 			caller = caller.Clone()
-			caller.Set(claudeSessionIDHeader, session)
-			req.Header.Set(claudeSessionIDHeader, session)
-			metadata = claudeConversationMetadata{id: session, explicit: true}
+			caller.Set(claudeSessionIDHeader, session.id)
+			req.Header.Set(claudeSessionIDHeader, session.id)
+			metadata = claudeConversationMetadata{id: session.id, explicit: true}
 		}
 	}
 	return claudeConversationSubjects.stamp(req, caller, channelID, userID, headerOnly, time.Now(), metadata)

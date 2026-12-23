@@ -39,19 +39,9 @@ func signDelegatedClaudeConversation(key ed25519.PrivateKey, subject, hop string
 // Match the enrolled gateway's identity normalization. Agent IDs preserve
 // their spelling because Claude Code identifies them separately from the root.
 func delegatedClaudeConversation(headers http.Header, metadata claudeConversationMetadata) (session string, parent string, err error) {
-	id := canonicalClaudeConversationID(metadata.id, metadata.explicit)
-	explicit := headers.Values(claudeSessionIDHeader)
-	if len(explicit) > 0 {
-		if len(explicit) == 1 {
-			session = canonicalClaudeConversationID(explicit[0], true)
-		}
-		if session == "" || session != id && (metadata.explicit || id != "") {
-			return "", "", types.WithClaudeError(types.ClaudeError{
-				Type: "session_id_required", Message: "Provide a stable conversation ID in X-Session-ID or Claude session metadata. If both are present they must agree.",
-			}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
-		}
-	} else {
-		session = id
+	session, err = resolveClaudeConversationID(headers.Values(claudeSessionIDHeader), metadata)
+	if err != nil {
+		return "", "", err
 	}
 	agent := headers.Values("X-Claude-Code-Agent-Id")
 	parentAgent := headers.Values("X-Claude-Code-Parent-Agent-Id")
@@ -76,4 +66,22 @@ func delegatedClaudeConversation(headers http.Header, metadata claudeConversatio
 		}
 	}
 	return session, parent, nil
+}
+
+// Resolve the original root before adding SDK metadata or an agent suffix.
+func resolveClaudeConversationID(explicit []string, metadata claudeConversationMetadata) (string, error) {
+	id := canonicalClaudeConversationID(metadata.id, metadata.explicit)
+	if len(explicit) == 0 {
+		return id, nil
+	}
+	var session string
+	if len(explicit) == 1 {
+		session = canonicalClaudeConversationID(explicit[0], true)
+	}
+	if session == "" || session != id && (metadata.explicit || id != "") {
+		return "", types.WithClaudeError(types.ClaudeError{
+			Type: "session_id_required", Message: "Provide a stable conversation ID in X-Session-ID or Claude session metadata. If both are present they must agree.",
+		}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	return session, nil
 }

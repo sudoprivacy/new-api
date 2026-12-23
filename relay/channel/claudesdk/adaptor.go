@@ -3,6 +3,7 @@
 package claudesdk
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -29,6 +30,10 @@ func (a *Adaptor) GetChannelName() string {
 func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, body io.Reader) (any, error) {
 	data, err := prepareMessages(c, info, body)
 	if err != nil {
+		var rejection *types.NewAPIError
+		if errors.As(err, &rejection) {
+			return nil, rejection
+		}
 		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 	outbound, closer, err := relaycommon.NewOutboundJSONBody(data)

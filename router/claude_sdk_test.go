@@ -109,7 +109,8 @@ data: {"type":"message_stop"}
 			model.InitChannelCache()
 			user := model.User{Username: "sdk-user", Status: common.UserStatusEnabled, Group: "default", Quota: 10000000}
 			require.NoError(t, model.DB.Create(&user).Error)
-			require.NoError(t, model.DB.Create(&model.Token{UserId: user.Id, Key: "sdkfixturekey", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}).Error)
+			token := model.Token{UserId: user.Id, Key: "sdkfixturekey", Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 10000}
+			require.NoError(t, model.DB.Create(&token).Error)
 			engine := gin.New()
 			SetRelayRouter(engine)
 			path, input := "/v1/messages", body
@@ -163,6 +164,14 @@ data: {"type":"message_stop"}
 			require.Len(t, consumes, 1)
 			assert.Equal(t, 52, consumes[0].ChannelId)
 			assert.Equal(t, 1, consumes[0].CompletionTokens)
+			var billed model.User
+			var charged model.Token
+			require.NoError(t, model.DB.First(&billed, user.Id).Error)
+			require.NoError(t, model.DB.First(&charged, token.Id).Error)
+			assert.Positive(t, consumes[0].Quota)
+			assert.Equal(t, consumes[0].Quota, user.Quota-billed.Quota)
+			assert.Equal(t, consumes[0].Quota, token.RemainQuota-charged.RemainQuota)
+			assert.Equal(t, consumes[0].Quota, charged.UsedQuota)
 		})
 	}
 }
