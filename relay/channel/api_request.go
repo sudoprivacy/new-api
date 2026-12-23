@@ -168,7 +168,7 @@ func applyHeaderOverridePlaceholders(template string, c *gin.Context, apiKey str
 		if c == nil || c.Request == nil {
 			return "", false, fmt.Errorf("missing request context for client_header placeholder")
 		}
-		clientHeaderValue := c.Request.Header.Get(name)
+		clientHeaderValue := common.ForwardedHeaderValue(c.Request.Header, name)
 		if strings.TrimSpace(clientHeaderValue) == "" {
 			return "", false, nil
 		}
@@ -257,7 +257,7 @@ func processHeaderOverride(info *common.RelayInfo, c *gin.Context) (map[string]s
 					continue
 				}
 			}
-			value := strings.TrimSpace(c.Request.Header.Get(name))
+			value := strings.TrimSpace(common.ForwardedHeaderValue(c.Request.Header, name))
 			if value == "" {
 				continue
 			}
@@ -335,11 +335,6 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		return nil, err
 	}
 	applyHeaderOverrideToRequest(req, headerOverride)
-	if finalizer, ok := a.(interface {
-		FinalizeRequestHeader(http.Header, *common.RelayInfo)
-	}); ok {
-		finalizer.FinalizeRequestHeader(req.Header, info)
-	}
 	resp, err := doRequest(c, req, info)
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)

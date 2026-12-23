@@ -4,7 +4,6 @@ package service
 
 import (
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"net/http"
 
@@ -30,11 +29,11 @@ func currentClaudeSDKSession(c *gin.Context) string {
 // retry of this relay request. When the caller does not name a conversation,
 // SudoAPI can answer from the supplied history in a request-local checkpoint.
 // The same opening text or tool list can occur in independent conversations.
-func PrepareClaudeSDKConversation(c *gin.Context, info *relaycommon.RelayInfo, raw json.RawMessage) error {
+func PrepareClaudeSDKConversation(c *gin.Context, info *relaycommon.RelayInfo) error {
 	if _, prepared := c.Get(claudeSDKSessionKey); prepared {
 		return nil
 	}
-	metadata := parseClaudeConversationMetadata(raw)
+	var metadata claudeConversationMetadata
 	if request, ok := info.Request.(*dto.ClaudeRequest); ok {
 		metadata = parseClaudeConversationMetadata(request.Metadata)
 	}
