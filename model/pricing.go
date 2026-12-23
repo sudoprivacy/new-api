@@ -404,6 +404,7 @@ func updatePricing() {
 			if expr, ok := billing_setting.GetBillingExpr(model); ok && strings.TrimSpace(expr) != "" {
 				pricing.BillingMode = billingMode
 				pricing.BillingExpr = expr
+				pricing.populateFlatExpressionRatios()
 			}
 		}
 		pricingMap = append(pricingMap, pricing)

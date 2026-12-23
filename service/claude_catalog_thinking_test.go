@@ -43,3 +43,16 @@ func TestRoutedClaudeThinkingModeRequiresEveryCandidate(t *testing.T) {
 	require.NoError(t, fallback.Update("status", common.ChannelStatusManuallyDisabled).Error)
 	assert.Equal(t, "adaptive", RoutedClaudeThinkingMode(name, []string{"sdk"}))
 }
+
+func TestRoutedClaude56ThinkingMode(t *testing.T) {
+	db := setupChannelSelectAutoGroupsTest(t)
+	const name = "claude-opus-5-6"
+	createChannelSelectAutoGroupsChannel(t, db, 451, "native", name)
+	createChannelSelectAutoGroupsChannel(t, db, 452, "native", name)
+	require.NoError(t, db.Model(&model.Channel{}).Where("id IN ?", []int{451, 452}).
+		Updates(map[string]any{"type": constant.ChannelTypeAnthropic, "base_url": "https://sdk-fixture.invalid"}).Error)
+	assert.Equal(t, "adaptive_always", RoutedClaudeThinkingMode(name, []string{"native"}))
+	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", 452).
+		Update("model_mapping", `{"claude-opus-5-6":"other-model"}`).Error)
+	assert.Empty(t, RoutedClaudeThinkingMode(name, []string{"native"}))
+}

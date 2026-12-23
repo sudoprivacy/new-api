@@ -14,9 +14,22 @@ import (
 // enrolled route can preserve. Other routes retain their catalog defaults.
 func RoutedClaudeThinkingMode(modelName string, groups []string) string {
 	federation := claudeConversationSubjects
+	mode := "adaptive"
+	switch modelName {
+	case "claude-opus-5-6", "claude-sonnet-5-6":
+		// These canonical model IDs require adaptive thinking on the Messages API.
+		mode = "adaptive_always"
+	case "claude-opus-5":
+		// The older Opus 5 behavior depends on the enrolled SDK route.
+		if federation == nil {
+			return ""
+		}
+	default:
+		return ""
+	}
 	// SDK 0.3.332 / CC 2.1.332 sends adaptive thinking for Opus 5 even
 	// when given a fixed budget. This has been verified on its Messages wire.
-	if federation == nil || modelName != "claude-opus-5" || len(groups) == 0 {
+	if len(groups) == 0 {
 		return ""
 	}
 	channels, err := model.CatalogModelRoutes(modelName, groups)
@@ -24,7 +37,7 @@ func RoutedClaudeThinkingMode(modelName string, groups []string) string {
 		return ""
 	}
 	for _, channel := range channels {
-		if !federation.signsAllSessions(channel.Id) || !constant.IsClaudeChannelType(channel.Type) {
+		if !constant.IsClaudeChannelType(channel.Type) || (mode == "adaptive" && !federation.signsAllSessions(channel.Id)) {
 			return ""
 		}
 		base, err := url.Parse(channel.GetBaseURL())
@@ -41,5 +54,5 @@ func RoutedClaudeThinkingMode(modelName string, groups []string) string {
 			}
 		}
 	}
-	return "adaptive"
+	return mode
 }
