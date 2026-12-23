@@ -3,6 +3,8 @@
 package claude
 
 import (
+	"context"
+	"errors"
 	"net/http"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -14,13 +16,15 @@ import (
 
 // BeforeFirstMessageError records failures before a Claude message has started,
 // including failures while waiting for upstream HTTP headers.
-func BeforeFirstMessageError(c *gin.Context, reason relaycommon.StreamEndReason) *types.NewAPIError {
+func BeforeFirstMessageError(c *gin.Context, reason relaycommon.StreamEndReason, cause error) *types.NewAPIError {
 	if reason != relaycommon.StreamEndReasonNone {
 		c.Set("claude_before_first_message_reason", string(reason))
 	}
 	// Preserve the first observed transport outcome. No receipt or safe retry exists here.
 	status, kind, message := http.StatusBadGateway, "upstream_stream_interrupted", "The upstream stream was interrupted before message_start."
 	switch reason {
+	case relaycommon.StreamEndReasonPingFail:
+		return downstreamWriteError(cause)
 	case relaycommon.StreamEndReasonClientGone:
 		status, kind, message = 499, "client_disconnected", "The downstream connection closed before message_start."
 	case relaycommon.StreamEndReasonTimeout:
@@ -41,9 +45,33 @@ func incompleteClaudeStreamError(c *gin.Context, stream *relaycommon.StreamStatu
 		status, kind, message = 499, "client_disconnected", "The client disconnected before the response completed."
 	} else if stream.EndReason == relaycommon.StreamEndReasonTimeout {
 		status, kind, message = http.StatusGatewayTimeout, "upstream_stream_timeout", "The upstream Claude stream timed out before message_stop."
+	} else if stream.EndReason == relaycommon.StreamEndReasonPingFail {
+		return downstreamWriteError(stream.EndError)
 	}
 	stream.RecordError(message)
 	return types.WithClaudeError(types.ClaudeError{Type: kind, Message: message}, status, types.ErrOptionWithSkipRetry())
+}
+
+func downstreamWriteError(cause error) *types.NewAPIError {
+	status, kind, message := http.StatusBadGateway, "downstream_write_error", "The gateway could not deliver the stream to its downstream connection."
+	if errors.Is(cause, context.Canceled) {
+		status, kind, message = 499, "client_disconnected", "The downstream request was cancelled during stream delivery."
+	}
+	failure := types.WithClaudeError(types.ClaudeError{Type: kind, Message: message}, status, types.ErrOptionWithSkipRetry())
+	failure.Err = &streamDeliveryFailure{failure.Err}
+	return failure
+}
+
+// The upstream may use any public error code, including our local code.
+// Only an actual write failure takes the interrupted-delivery accounting path.
+type streamDeliveryFailure struct{ error }
+
+func isStreamDeliveryFailure(err *types.NewAPIError) bool {
+	if err == nil {
+		return false
+	}
+	_, ok := err.Err.(*streamDeliveryFailure)
+	return ok
 }
 
 func finalizeClaudeStreamUsage(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {

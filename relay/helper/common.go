@@ -30,13 +30,24 @@ func FlushWriter(c *gin.Context) (err error) {
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
-	flusher, ok := c.Writer.(http.Flusher)
-	if !ok {
-		return errors.New("streaming error: flusher not found")
+	// Gin's void Flush discards the net/http flush error. Its response writer
+	// and our text-capture middleware expose their delegated writer. Stop at
+	// a custom flush boundary or the transport, where FlushError is available.
+	var writer http.ResponseWriter = c.Writer
+	for {
+		if f, ok := writer.(interface{ FlushError() error }); ok {
+			return f.FlushError()
+		}
+		w, ok := writer.(interface {
+			gin.ResponseWriter
+			Unwrap() http.ResponseWriter
+		})
+		if !ok {
+			return http.NewResponseController(writer).Flush()
+		}
+		w.WriteHeaderNow()
+		writer = w.Unwrap()
 	}
-
-	flusher.Flush()
-	return nil
 }
 
 func requestContextDone(c *gin.Context) bool {
@@ -75,22 +86,22 @@ func ClaudeData(c *gin.Context, resp dto.ClaudeResponse) error {
 	return nil
 }
 
-func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) {
+func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) error {
 	if requestContextDone(c) {
-		return
+		return c.Request.Context().Err()
 	}
 
 	if resp.Type == "ping" && !strings.ContainsAny(data, "\r\n") {
 		if err := common.WriteSSEPrelude(c, "event: ping\ndata: "+data+"\n\n"); err != nil {
-			logger.LogError(c, "write Claude ping: "+err.Error())
-			return
+			return err
 		}
-		_ = FlushWriter(c)
-		return
+		return FlushWriter(c)
 	}
-	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
-	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("data: %s\n", data)})
-	_ = FlushWriter(c)
+	event := common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)}
+	if err := event.Render(c.Writer); err != nil {
+		return err
+	}
+	return StringData(c, data+"\n")
 }
 
 func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data string) error {
@@ -112,7 +123,10 @@ func StringData(c *gin.Context, str string) error {
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
-	c.Render(-1, common.CustomEvent{Data: "data: " + str})
+	event := common.CustomEvent{Data: "data: " + str}
+	if err := event.Render(c.Writer); err != nil {
+		return err
+	}
 	return FlushWriter(c)
 }
 
