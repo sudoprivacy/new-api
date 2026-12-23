@@ -75,6 +75,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 
 	requestId := c.GetString(common.RequestIdKey)
+	// sudoapi: Correlate Claude responses with the Router receipt.
+	if relayFormat == types.RelayFormatClaude && requestId != "" {
+		c.Header("Request-Id", requestId)
+	}
 	//group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 	//originalModel := common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
 
@@ -316,6 +320,10 @@ func writeRelayError(c *gin.Context, format types.RelayFormat, apiError *types.N
 	var payload gin.H
 	if format == types.RelayFormatClaude {
 		payload = gin.H{"type": "error"}
+		// sudoapi: Correlate Claude responses with the Router receipt.
+		if requestID := c.GetString(common.RequestIdKey); requestID != "" {
+			payload["request_id"] = requestID
+		}
 		// sudoapi: Preserve retry guidance on final Claude errors.
 		if streaming {
 			payload["error"] = service.ClaudeTerminalStreamError(c, apiError)
