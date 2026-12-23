@@ -36,7 +36,7 @@ func TestMissingClaudeSessionHeaderFailsOverToSignedRoutes(t *testing.T) {
 		{name: "empty metadata preserves caller header", metadata: `{}`, header: []string{"session-1"}, allowFallback: true},
 		{name: "null metadata preserves caller header", metadata: `null`, header: []string{"session-1"}, allowFallback: true},
 		{name: "OpenCode affinity alias survives first hop", openCode: []string{"session-1"}, child: "child-1", metadata: `{"user_id":"proxy-user"}`, allowFallback: true},
-		{name: "enrolled alternate keeps OpenCode affinity", channel: 42, openCode: []string{"session-1"}, child: "child-1", forwarded: []string{"session-1"}},
+		{name: "enrolled alternate forwards the OpenCode branch", channel: 42, openCode: []string{"session-1"}, child: "child-1", forwarded: []string{"child-1"}},
 		{name: "explicit header takes precedence over aliases", channel: 42, header: []string{"session-1"}, openCode: []string{"session-2"}, child: "child-1", forwarded: []string{"session-1"}},
 		{name: "child header alone cannot name affinity", channel: 42, child: "child-1"},
 		{name: "no caller session", header: nil},

@@ -44,6 +44,12 @@ func PrepareClaudeSDKConversation(c *gin.Context, info *relaycommon.RelayInfo) e
 	}
 	id := canonicalClaudeConversationID(metadata.id, metadata.explicit)
 	headerOnly := id == "" && len(callerIDs) != 0
+	if headerOnly {
+		root, err = openCodeCheckpointID(c.Request.Header, root)
+		if err != nil {
+			return err
+		}
+	}
 	if root != "" && claudeConversationSubjects.applies(http.MethodPost, "/v1/messages", info.GetChannelID(), headerOnly) {
 		id = root
 	} else if id == "" && root != "" {

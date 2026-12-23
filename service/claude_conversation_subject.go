@@ -144,7 +144,7 @@ func StampClaudeConversationSubject(c *gin.Context, req *http.Request, channelID
 	}
 	headerOnly := claude != nil && len(claudeCallerSessionIDs(caller)) != 0 && metadata.id == ""
 	c.Set(claudeHeaderSessionContext, headerOnly)
-	// Routing always uses the original caller. Carry the SDK root only to
+	// Routing always uses the original caller. Carry the SDK checkpoint ID only to
 	// compatible signed retries, signing each attempt with its own credential.
 	if session := currentClaudeSDKSession(c); session != "" {
 		kind := c.GetInt("channel_type")
@@ -195,6 +195,16 @@ func (s *claudeConversationFederation) stamp(req *http.Request, caller http.Head
 	// subject is independent of channel; each signed assertion binds its hop.
 	subject := s.signature("owner\x00" + strconv.Itoa(userID))
 	hop := sha256.Sum256([]byte(credential))
+	if headerOnly && len(ids) == 1 && metadata.id == "" && !metadata.explicit {
+		root := canonicalClaudeConversationID(ids[0], true)
+		branch, err := openCodeCheckpointID(caller, root)
+		if err != nil {
+			return err
+		}
+		if branch != root {
+			ids = []string{branch}
+		}
+	}
 	// Keep an explicit caller ID across enrolled channel retries. sudoapi
 	// validates its cardinality and checks it against body metadata.
 	if len(ids) != 0 {
