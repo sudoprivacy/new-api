@@ -56,6 +56,60 @@ func TestRelayErrorBeforeFirstKeepalive(t *testing.T) {
 	require.JSONEq(t, `{"type":"error","error":{"type":"new_api_error","message":"bad request"}}`, recorder.Body.String())
 }
 
+func TestClaudeRelayErrorPreservesLocalRequestID(t *testing.T) {
+	const requestID = "receipt-fixture-19"
+	const originalMessage = "The SDK backend could not complete the request; inspect its private receipt"
+	for _, streaming := range []bool{false, true} {
+		t.Run(fmt.Sprintf("streaming=%t", streaming), func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			c.Request.Header.Set("Request-Id", "untrusted-caller-id")
+			c.Set(common.RequestIdKey, requestID)
+			if streaming {
+				helper.SetEventStreamHeaders(c)
+				require.NoError(t, helper.PingData(c))
+			}
+			failure := types.WithClaudeError(types.ClaudeError{
+				Type: "backend_execution_error", Message: originalMessage,
+			}, http.StatusBadGateway)
+			failure.SetMessage(common.MessageWithRequestId(failure.Error(), requestID))
+			writeRelayError(c, types.RelayFormatClaude, failure)
+			body := recorder.Body.String()
+			if streaming {
+				require.Equal(t, http.StatusOK, recorder.Code)
+				require.Contains(t, strings.ReplaceAll(body, ": ", ":"), "event:error\n")
+				_, body, _ = strings.Cut(body, "data:")
+			} else {
+				require.Equal(t, http.StatusBadGateway, recorder.Code)
+			}
+			var envelope struct {
+				RequestID string            `json:"request_id"`
+				Error     types.ClaudeError `json:"error"`
+			}
+			require.NoError(t, common.UnmarshalJsonStr(strings.TrimSpace(body), &envelope))
+			assertRequest := common.MessageWithRequestId(originalMessage, requestID)
+			require.Equal(t, assertRequest, envelope.Error.Message)
+			require.Equal(t, requestID, envelope.RequestID)
+			require.Equal(t, "backend_execution_error", envelope.Error.Type)
+			require.NotContains(t, body, "untrusted-caller-id")
+		})
+	}
+}
+
+func TestClaudeRelayPublishesStandardRequestIDHeader(t *testing.T) {
+	const requestID = "receipt-fixture-20"
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader("{"))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Request.Header.Set("Request-Id", "untrusted-caller-id")
+	c.Set(common.RequestIdKey, requestID)
+	Relay(c, types.RelayFormatClaude)
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+	require.Equal(t, requestID, recorder.Header().Get("Request-Id"))
+}
+
 func TestRelayErrorAfterClientDisconnect(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)

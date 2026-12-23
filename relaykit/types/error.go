@@ -225,6 +225,10 @@ func (e *NewAPIError) ToClaudeError() ClaudeError {
 	case ErrorTypeClaudeError:
 		if claudeError, ok := e.RelayError.(ClaudeError); ok {
 			result = claudeError
+			// sudoapi: Correlate Claude responses with the Router receipt.
+			if e.Err != nil {
+				result.Message = e.Err.Error()
+			}
 		}
 	default:
 		result = ClaudeError{
