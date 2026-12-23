@@ -15,7 +15,6 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -33,11 +32,12 @@ func TestClaudeSDKRelay(t *testing.T) {
     `
 	const betas = "claude-code-20250219,unsupported, claude-code-20250219,dangerous-tool-use-2026-09-03"
 	for _, tc := range []struct {
-		name                                          string
-		passthrough, openAI, standardFallback, stream bool
+		name                                                      string
+		passthrough, openAI, standardFallback, stream, identified bool
 	}{
 		{name: "messages"},
 		{name: "passthrough_stream", passthrough: true, stream: true},
+		{name: "claude_code_metadata", passthrough: true, stream: true, identified: true},
 		{name: "openai_conversion", passthrough: true, openAI: true},
 		{name: "retry_to_anthropic", passthrough: true, standardFallback: true},
 	} {
@@ -67,7 +67,7 @@ func TestClaudeSDKRelay(t *testing.T) {
 				assert.NoError(t, err)
 				calls <- attempt{r.Header.Clone(), gjson.ParseBytes(data)}
 				w.Header().Set("Content-Type", "application/json")
-				if r.Header.Get("X-Api-Key") == "primary" {
+				if !tc.identified && r.Header.Get("X-Api-Key") == "primary" {
 					w.WriteHeader(http.StatusServiceUnavailable)
 					_, _ = io.WriteString(w, `{"type":"error","error":{"type":"api_error","message":"No available accounts"}}`)
 					return
@@ -121,6 +121,10 @@ data: {"type":"message_stop"}
 				path = "/v1/chat/completions"
 				input = `{"model":"claude-sonnet-4-6","max_tokens":256,"temperature":0.3,"messages":[{"role":"system","content":"instructions"},{"role":"user","content":"question"}]}`
 			}
+			const callerID = `{"device_id":"fixture-device","account_uuid":"","session_id":"fixture-session"}`
+			if tc.identified {
+				input = strings.Replace(input, `"model":`, `"metadata":{"user_id":"{\"device_id\":\"fixture-device\",\"account_uuid\":\"\",\"session_id\":\"fixture-session\"}"},"model":`, 1)
+			}
 			request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(input))
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("Authorization", "Bearer sk-sdkfixturekey")
@@ -129,14 +133,22 @@ data: {"type":"message_stop"}
 			engine.ServeHTTP(response, request)
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 			require.Contains(t, response.Body.String(), "RECOVERED")
+			if tc.identified {
+				require.Len(t, calls, 1)
+				first := <-calls
+				assert.Equal(t, "fixture-session", first.header.Get("X-Session-ID"))
+				assert.Equal(t, callerID, first.body.Get("metadata.user_id").String())
+				return
+			}
 			require.Len(t, calls, 2)
 			first, second := <-calls, <-calls
 			assert.Equal(t, "primary", first.header.Get("X-Api-Key"))
 			assert.Equal(t, "fallback", second.header.Get("X-Api-Key"))
 			assert.Equal(t, "claude-code-20250219,dangerous-tool-use-2026-09-03", first.header.Get("Anthropic-Beta"))
 			session := first.header.Get("X-Session-ID")
-			require.NoError(t, uuid.Validate(session))
-			assert.Equal(t, session, gjson.Get(first.body.Get("metadata.user_id").String(), "session_id").String())
+			assert.Empty(t, session)
+			assert.False(t, first.body.Get("metadata.user_id").Exists())
+			assert.False(t, second.body.Get("metadata.user_id").Exists())
 			for _, path := range []string{"temperature", "top_p", "top_k", "context_management", "tools.0.cache_control", "tools.0.eager_input_streaming", "system.2.cache_control"} {
 				assert.False(t, first.body.Get(path).Exists(), path)
 			}
