@@ -129,6 +129,7 @@ data: {"type":"message_stop"}
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("Authorization", "Bearer sk-sdkfixturekey")
 			request.Header.Set("Anthropic-Beta", betas)
+			request.Header.Add("Anthropic-Beta", "context-management-2025-06-27")
 			response := httptest.NewRecorder()
 			engine.ServeHTTP(response, request)
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
@@ -144,27 +145,30 @@ data: {"type":"message_stop"}
 			first, second := <-calls, <-calls
 			assert.Equal(t, "primary", first.header.Get("X-Api-Key"))
 			assert.Equal(t, "fallback", second.header.Get("X-Api-Key"))
-			assert.Equal(t, "claude-code-20250219,dangerous-tool-use-2026-09-03", first.header.Get("Anthropic-Beta"))
+			assert.Equal(t, betas+",context-management-2025-06-27", first.header.Get("Anthropic-Beta"))
 			session := first.header.Get("X-Session-ID")
 			assert.Empty(t, session)
 			assert.False(t, first.body.Get("metadata.user_id").Exists())
 			assert.False(t, second.body.Get("metadata.user_id").Exists())
-			for _, path := range []string{"temperature", "top_p", "top_k", "context_management", "tools.0.cache_control", "tools.0.eager_input_streaming", "system.2.cache_control"} {
-				assert.False(t, first.body.Get(path).Exists(), path)
+			if tc.passthrough && !tc.openAI {
+				assert.Equal(t, int64(3), first.body.Get("top_k").Int())
+			} else {
+				assert.Equal(t, int64(5), first.body.Get("top_k").Int())
 			}
-			assert.Equal(t, "user", first.body.Get("messages.0.role").String())
 			if tc.openAI {
 				assert.Contains(t, first.body.Get("system").String(), "instructions")
+				assert.Equal(t, 0.3, first.body.Get("temperature").Float())
 				assert.True(t, gjson.Get(response.Body.String(), "choices.0.message").Exists())
 			} else {
-				assert.JSONEq(t, `[{"type":"text","text":"original","cache_control":{"type":"ephemeral"}},{"type":"text","text":"first"},{"type":"text","text":"second"}]`, first.body.Get("system").Raw)
-				assert.Equal(t, "ephemeral", first.body.Get("messages.0.content.0.cache_control.type").String())
-				assert.Equal(t, "string", first.body.Get("tools.0.input_schema.properties.cache_control.type").String())
-				assert.JSONEq(t, `{"type":"enabled","display":"summarized","budget_tokens":1024}`, first.body.Get("thinking").Raw)
+				for _, path := range []string{"temperature", "top_p", "context_management", "system", "messages", "tools", "thinking"} {
+					want := gjson.Get(input, path)
+					assert.True(t, want.Exists(), path)
+					assert.JSONEq(t, want.Raw, first.body.Get(path).Raw, path)
+				}
 			}
 			if tc.standardFallback {
 				assert.Empty(t, second.header.Get("X-Session-ID"))
-				assert.Equal(t, betas, second.header.Get("Anthropic-Beta"))
+				assert.Equal(t, betas+",context-management-2025-06-27", strings.Join(second.header.Values("Anthropic-Beta"), ","))
 				assert.JSONEq(t, input, second.body.Raw)
 			} else {
 				assert.Equal(t, "admin-beta", second.header.Get("Anthropic-Beta"))

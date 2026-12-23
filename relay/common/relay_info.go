@@ -573,7 +573,7 @@ func cloneRequestHeaders(c *gin.Context) map[string]string {
 	}
 	headers := make(map[string]string, len(c.Request.Header))
 	for key := range c.Request.Header {
-		value := strings.TrimSpace(c.Request.Header.Get(key))
+		value := strings.TrimSpace(ForwardedHeaderValue(c.Request.Header, key))
 		if value == "" {
 			continue
 		}

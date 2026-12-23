@@ -37,10 +37,11 @@ func TestClaudeSDKAnonymousMessagesUseRequestLocalHistory(t *testing.T) {
 
 	info := &relaycommon.RelayInfo{UserId: 7, TokenId: 9}
 	for _, raw := range []string{"", `{"user_id":"customer-123","label":"client"}`, ""} {
+		info.Request = &dto.ClaudeRequest{Metadata: []byte(raw)}
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 		c.Set("channel_type", constant.ChannelTypeClaudeSDK)
-		require.NoError(t, PrepareClaudeSDKConversation(c, info, []byte(raw)))
+		require.NoError(t, PrepareClaudeSDKConversation(c, info))
 		assert.Empty(t, currentClaudeSDKSession(c))
 		req := httptest.NewRequest(http.MethodPost, "https://fixture.invalid/v1/messages", nil)
 		require.NoError(t, StampClaudeConversationSubject(c, req, 12, info.UserId, nil))
@@ -58,7 +59,7 @@ func TestClaudeSDKScopedHeaderSession(t *testing.T) {
 		c.Request.Header.Set("Conversation_Id", "lower-priority")
 		c.Set("channel_type", constant.ChannelTypeClaudeSDK)
 		info := &relaycommon.RelayInfo{UserId: user, TokenId: token}
-		require.NoError(t, PrepareClaudeSDKConversation(c, info, nil))
+		require.NoError(t, PrepareClaudeSDKConversation(c, info))
 		id := currentClaudeSDKSession(c)
 		req := httptest.NewRequest(http.MethodPost, "https://fixture.invalid/v1/messages", nil)
 		req.Header.Set("X-Api-Key", "test-fixture")
@@ -117,7 +118,7 @@ func TestClaudeSDKSharedCheckpointAcrossSignedRetries(t *testing.T) {
 				var wireID string
 				if kind == sdk {
 					info := &relaycommon.RelayInfo{UserId: 19, TokenId: 7, Request: request, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channelID, ChannelType: kind}}
-					require.NoError(t, PrepareClaudeSDKConversation(c, info, request.Metadata))
+					require.NoError(t, PrepareClaudeSDKConversation(c, info))
 					wireID = currentClaudeSDKSession(c)
 					require.NotEmpty(t, wireID)
 				}
