@@ -67,7 +67,7 @@ func TestClaudeSDKRelay(t *testing.T) {
 				assert.NoError(t, err)
 				calls <- attempt{r.Header.Clone(), gjson.ParseBytes(data)}
 				w.Header().Set("Content-Type", "application/json")
-				if r.Header.Get("X-Api-Key") == "primary" {
+				if !tc.identified && r.Header.Get("X-Api-Key") == "primary" {
 					w.WriteHeader(http.StatusServiceUnavailable)
 					_, _ = io.WriteString(w, `{"type":"error","error":{"type":"api_error","message":"No available accounts"}}`)
 					return
@@ -133,21 +133,22 @@ data: {"type":"message_stop"}
 			engine.ServeHTTP(response, request)
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 			require.Contains(t, response.Body.String(), "RECOVERED")
+			if tc.identified {
+				require.Len(t, calls, 1)
+				first := <-calls
+				assert.Equal(t, "fixture-session", first.header.Get("X-Session-ID"))
+				assert.Equal(t, callerID, first.body.Get("metadata.user_id").String())
+				return
+			}
 			require.Len(t, calls, 2)
 			first, second := <-calls, <-calls
 			assert.Equal(t, "primary", first.header.Get("X-Api-Key"))
 			assert.Equal(t, "fallback", second.header.Get("X-Api-Key"))
 			assert.Equal(t, "claude-code-20250219,dangerous-tool-use-2026-09-03", first.header.Get("Anthropic-Beta"))
 			session := first.header.Get("X-Session-ID")
-			if tc.identified {
-				assert.Equal(t, "fixture-session", session)
-				assert.Equal(t, callerID, first.body.Get("metadata.user_id").String())
-				assert.Equal(t, callerID, second.body.Get("metadata.user_id").String())
-			} else {
-				assert.Empty(t, session)
-				assert.False(t, first.body.Get("metadata.user_id").Exists())
-				assert.False(t, second.body.Get("metadata.user_id").Exists())
-			}
+			assert.Empty(t, session)
+			assert.False(t, first.body.Get("metadata.user_id").Exists())
+			assert.False(t, second.body.Get("metadata.user_id").Exists())
 			for _, path := range []string{"temperature", "top_p", "top_k", "context_management", "tools.0.cache_control", "tools.0.eager_input_streaming", "system.2.cache_control"} {
 				assert.False(t, first.body.Get(path).Exists(), path)
 			}
