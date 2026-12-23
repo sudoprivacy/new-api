@@ -48,6 +48,7 @@ export function getChannelTypeIcon(type: number): string {
   // sudoapi: Official Seedance task adaptor.
   const sudoType2Icon: Record<number, string> = {
     10001: 'Doubao', // Seedance
+    10003: 'Claude', // claude sdk
   }
 
   const TYPE_TO_ICON: Record<number, string> = {

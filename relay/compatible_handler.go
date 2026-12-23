@@ -98,7 +98,8 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 
 	var requestBody io.Reader
 
-	if passThroughGlobal || info.ChannelSetting.PassThroughBodyEnabled {
+	// Claude SDK always needs the OpenAI to Messages conversion.
+	if (passThroughGlobal || info.ChannelSetting.PassThroughBodyEnabled) && info.ChannelType != constant.ChannelTypeClaudeSDK {
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())

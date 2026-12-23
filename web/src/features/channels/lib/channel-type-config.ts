@@ -54,7 +54,12 @@ const sudoChannelTypeConfigs: Record<number, ChannelTypeConfig> = {
     id: 10002,
     icon: 'TypeSafe',
     name: CHANNEL_TYPES[10002],
-  }
+  },
+  10003: {
+    id: 10003,
+    name: CHANNEL_TYPES[10003],
+    icon: 'anthropic',
+  },
 }
 
 /**

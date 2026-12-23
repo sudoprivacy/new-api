@@ -24,7 +24,7 @@ func RoutedClaudeThinkingMode(modelName string, groups []string) string {
 		return ""
 	}
 	for _, channel := range channels {
-		if !federation.signsAllSessions(channel.Id) || channel.Type != constant.ChannelTypeAnthropic {
+		if !federation.signsAllSessions(channel.Id) || !constant.IsClaudeChannelType(channel.Type) {
 			return ""
 		}
 		base, err := url.Parse(channel.GetBaseURL())

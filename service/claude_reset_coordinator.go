@@ -62,7 +62,7 @@ func newClaudeResetRoute(channel *model.Channel, peer claudeResetPeer) (claudeRe
 	origin, err := url.Parse(peer.Origin)
 	if err != nil || origin.Scheme != "https" || origin.Hostname() == "" || origin.User != nil ||
 		origin.RawQuery != "" || origin.ForceQuery || origin.Fragment != "" || origin.Path != "" || len(peer.Token) < 32 ||
-		channel == nil || channel.Status != common.ChannelStatusEnabled || channel.Type != constant.ChannelTypeAnthropic ||
+		channel == nil || channel.Status != common.ChannelStatusEnabled || !constant.IsClaudeChannelType(channel.Type) ||
 		channel.ChannelInfo.IsMultiKey || channel.Key == "" ||
 		strings.TrimRight(channel.GetBaseURL(), "/") != peer.Origin ||
 		channel.GetModelMapping() != "" && channel.GetModelMapping() != "{}" ||

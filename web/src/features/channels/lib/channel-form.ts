@@ -21,6 +21,8 @@ import { z } from 'zod'
 import {
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
   CHANNEL_TYPE_NEW_API,
+  CHANNEL_TYPE_CLAUDE_SDK,
+  CLAUDE_ADAPTOR_TYPES,
   CHANNEL_STATUS,
   ERROR_MESSAGES,
   FIELD_PASSTHROUGH_TYPES,
@@ -285,7 +287,9 @@ export const channelFormSchema = z
   })
   .superRefine((data, ctx) => {
     if (
-      [3, 8, 36, 45, CHANNEL_TYPE_NEW_API].includes(data.type) &&
+      [3, 8, 36, 45, CHANNEL_TYPE_NEW_API, CHANNEL_TYPE_CLAUDE_SDK].includes(
+        data.type
+      ) &&
       !data.base_url?.trim()
     ) {
       addRequiredIssue(
@@ -717,7 +721,7 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
   }
 
   // Only the Anthropic adaptor supports forcing the Claude beta query.
-  if (formData.type === 14) {
+  if (CLAUDE_ADAPTOR_TYPES.has(formData.type)) {
     settingsObj.claude_beta_query = formData.claude_beta_query === true
   } else if ('claude_beta_query' in settingsObj) {
     delete settingsObj.claude_beta_query

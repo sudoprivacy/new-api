@@ -23,17 +23,24 @@ For commercial licensing, please contact support@quantumnous.com
 
 export const CHANNEL_TYPE_NEW_API = 60
 
+export const CHANNEL_TYPE_CLAUDE_SDK = 10003
+export const CLAUDE_ADAPTOR_TYPES = new Set([14, CHANNEL_TYPE_CLAUDE_SDK])
+
 // sudoapi: Official Seedance task adaptor.
 const sudoChannelTypes = {
   10001: 'Seedance',
   // sudoapi: Typesafe adaptor.
   10002: 'TypeSafe',
+  // sudoapi: Claude SDK channel.
+  10003: 'Claude SDK',
 }
 // sudoapi: Official Seedance task adaptor.
 const sudoChannelTypeDisplayOrder: number[] = [
   10001,
   // sudoapi: Typesafe adaptor.
   10002,
+  // sudoapi: Claude SDK channel.
+  10003,
 ]
 
 export const CHANNEL_TYPES = {
@@ -410,10 +417,11 @@ export const MODEL_FETCHABLE_TYPES = new Set([
   1, 4, 14, 17, 20, 23, 24, 25, 26, 27, 31, 34, 35, 40, 42, 43, 47, 48, 57, 58,
   59, 60,
 ])
+MODEL_FETCHABLE_TYPES.add(CHANNEL_TYPE_CLAUDE_SDK)
 
 export const FIELD_PASSTHROUGH_TYPES = new Set([
   1,
-  14,
+  ...CLAUDE_ADAPTOR_TYPES,
   57,
   58,
   59,
@@ -429,7 +437,7 @@ export const OPENAI_FIELD_PASSTHROUGH_TYPES = new Set([
 ])
 
 export const CLAUDE_FIELD_PASSTHROUGH_TYPES = new Set([
-  14,
+  ...CLAUDE_ADAPTOR_TYPES,
   58,
   59,
   CHANNEL_TYPE_NEW_API,

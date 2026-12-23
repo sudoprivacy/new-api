@@ -130,7 +130,7 @@ func (p *requiredChannelPolicy) validate(current, candidate *Channel) error {
 	// may preserve an existing auto-disable, but cannot manufacture a new one.
 	statusOK := candidate.Status == common.ChannelStatusEnabled ||
 		current.Status == common.ChannelStatusAutoDisabled && candidate.Status == current.Status
-	if candidate.Type != constant.ChannelTypeAnthropic || !statusOK {
+	if !constant.IsClaudeChannelType(candidate.Type) || !statusOK {
 		return fmt.Errorf("%w (channel %d)", ErrRequiredChannelRoute, current.Id)
 	}
 	groups := make(map[string]bool)

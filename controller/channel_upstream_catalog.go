@@ -19,7 +19,7 @@ import (
 )
 
 func fetchTrustedChannelCatalog(channel *model.Channel) ([]string, map[string]upstream_catalog.Entry, error) {
-	if channel.Type != constant.ChannelTypeAnthropic && channel.Type != constant.ChannelTypeOpenAI {
+	if !constant.IsClaudeChannelType(channel.Type) && channel.Type != constant.ChannelTypeOpenAI {
 		return nil, nil, fmt.Errorf("trusted catalog sync requires an Anthropic or OpenAI channel")
 	}
 	base := strings.TrimRight(channel.GetBaseURL(), "/")

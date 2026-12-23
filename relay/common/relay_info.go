@@ -334,6 +334,7 @@ func (info *RelayInfo) ToString() string {
 var streamSupportedChannels = map[int]bool{
 	constant.ChannelTypeOpenAI:         true,
 	constant.ChannelTypeAnthropic:      true,
+	constant.ChannelTypeClaudeSDK:      true,
 	constant.ChannelTypeAws:            true,
 	constant.ChannelTypeGemini:         true,
 	constant.ChannelCloudflare:         true,

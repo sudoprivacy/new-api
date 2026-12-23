@@ -138,6 +138,7 @@ import {
 } from '../../api'
 import {
   ADD_MODE_OPTIONS,
+  CLAUDE_ADAPTOR_TYPES,
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
   CHANNEL_STATUS_LABELS,
   CHANNEL_TYPE_OPTIONS,
@@ -1045,7 +1046,7 @@ export function ChannelMutateDrawer({
         currentAllowServiceTier ||
         currentAllowInferenceGeo ||
         currentAllowSpeed ||
-        (currentType === 14 && currentClaudeBetaQuery)
+        (CLAUDE_ADAPTOR_TYPES.has(currentType) && currentClaudeBetaQuery)
       )
   }
   const upstreamModelDetectionConfigured = Boolean(
@@ -4534,7 +4535,7 @@ export function ChannelMutateDrawer({
                                   currentType
                                 ) && (
                                   <>
-                                    {currentType === 14 && (
+                                    {CLAUDE_ADAPTOR_TYPES.has(currentType) && (
                                       <FormField
                                         control={form.control}
                                         name='allow_inference_geo'
@@ -4588,7 +4589,7 @@ export function ChannelMutateDrawer({
                                       )}
                                     />
 
-                                    {currentType === 14 && (
+                                    {CLAUDE_ADAPTOR_TYPES.has(currentType) && (
                                       <FormField
                                         control={form.control}
                                         name='claude_beta_query'

@@ -117,7 +117,7 @@ func nativeCapacityOriginAllowed(id int, origin string) bool {
 
 func managedNativeCapacityOrigin(c *gin.Context, channelID int) string {
 	origin := strings.TrimRight(common.GetContextKeyString(c, constant.ContextKeyChannelBaseUrl), "/")
-	if channelID <= 0 || c.GetInt("channel_type") != constant.ChannelTypeAnthropic ||
+	if channelID <= 0 || !constant.IsClaudeChannelType(c.GetInt("channel_type")) ||
 		!strings.HasPrefix(origin, "https://") || !nativeCapacityOriginAllowed(channelID, origin) {
 		return ""
 	}

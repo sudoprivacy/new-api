@@ -7,10 +7,19 @@ import (
 )
 
 const (
-	ChannelTypeSudoBase = 10000
-	ChannelTypeSeedance = 10001
-	ChannelTypeTypesafe = 10002
+	ChannelTypeSudoBase  = 10000
+	ChannelTypeSeedance  = 10001
+	ChannelTypeTypesafe  = 10002
+	ChannelTypeClaudeSDK = 10003
 )
+
+const (
+	APITypeClaudeSDK = 10003
+)
+
+func IsClaudeChannelType(channelType int) bool {
+	return channelType == ChannelTypeAnthropic || channelType == ChannelTypeClaudeSDK
+}
 
 var ChannelBaseURLs map[int]string
 
@@ -23,4 +32,7 @@ func init() {
 	// sudoapi: Typesafe adaptor.
 	ChannelTypeNames[ChannelTypeTypesafe] = "TypeSafe"
 	ChannelBaseURLs[ChannelTypeTypesafe] = "https://api.typesafe.ai"
+
+	ChannelTypeNames[ChannelTypeClaudeSDK] = "Claude SDK"
+	ChannelBaseURLs[ChannelTypeClaudeSDK] = ""
 }

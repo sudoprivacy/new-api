@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
 )
@@ -143,6 +144,15 @@ func StampClaudeConversationSubject(c *gin.Context, req *http.Request, channelID
 	}
 	headerOnly := claude != nil && len(claudeCallerSessionIDs(caller)) != 0 && metadata.id == ""
 	c.Set(claudeHeaderSessionContext, headerOnly)
+	// Classify the original caller for routing, then sign the SDK wire identity.
+	if c.GetInt("channel_type") == constant.ChannelTypeClaudeSDK {
+		if session := c.GetString(claudeSDKSessionKey); session != "" {
+			caller = caller.Clone()
+			caller.Set(claudeSessionIDHeader, session)
+			req.Header.Set(claudeSessionIDHeader, session)
+			metadata = claudeConversationMetadata{id: session, explicit: true}
+		}
+	}
 	return claudeConversationSubjects.stamp(req, caller, channelID, userID, headerOnly, time.Now(), metadata)
 }
 
