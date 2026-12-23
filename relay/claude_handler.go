@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/relay/channel/claude"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -206,6 +207,10 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	var httpResp *http.Response
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
+		// sudoapi: Cancel synchronous upstream requests with their caller.
+		if canceled := c.Request.Context().Err(); canceled != nil && errors.Is(err, canceled) {
+			return claude.BeforeFirstMessageError(c, relaycommon.StreamEndReasonClientGone)
+		}
 		var rejected *types.NewAPIError
 		if errors.As(err, &rejected) {
 			return rejected

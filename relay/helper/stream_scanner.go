@@ -3,6 +3,7 @@ package helper
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -282,6 +283,11 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		}
 
 		if err := scanner.Err(); err != nil && err != io.EOF {
+			// sudoapi: Cancel synchronous upstream requests with their caller.
+			if canceled := c.Request.Context().Err(); canceled != nil && errors.Is(err, canceled) {
+				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, canceled)
+				return
+			}
 			logger.LogError(c, "scanner error: "+err.Error())
 			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, err)
 			return
