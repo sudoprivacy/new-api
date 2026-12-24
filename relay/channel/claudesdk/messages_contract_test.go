@@ -56,3 +56,22 @@ func TestClaudeSDKPreservesMessagesCapabilityPairs(t *testing.T) {
 	defer resp.Body.Close()
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 }
+
+func TestClaudeSDKSendsAliasedMemoryTools(t *testing.T) {
+	service.InitHttpClient()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		assert.Equal(t, `{"tools":[{"name":"memory_get_claude"}],"messages":[]}`, string(got))
+	}))
+	defer upstream.Close()
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{
+		ChannelType: constant.ChannelTypeClaudeSDK, ChannelId: 1, ApiKey: "fixture-key", ChannelBaseUrl: upstream.URL,
+	}}
+	out, err := (&Adaptor{}).DoRequest(c, info, strings.NewReader(`{"tools":[{"name":"memory_get"}],"messages":[]}`))
+	require.NoError(t, err)
+	require.NoError(t, out.(*http.Response).Body.Close())
+}

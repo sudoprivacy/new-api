@@ -3,6 +3,7 @@
 package claudesdk
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,10 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/go-redis/redis/v8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -18,8 +23,6 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/alicebob/miniredis/v2"
-	"github.com/go-redis/redis/v8"
 )
 
 func TestClaudeSDKRejectsAmbiguousCallerBeforeDispatch(t *testing.T) {
@@ -117,4 +120,58 @@ func TestClaudeSDKMessagesWithoutIDKeepRequestsIndependent(t *testing.T) {
 	turn("stream", false)
 	turn("ok", true)
 	assert.Empty(t, cache.Keys())
+}
+
+func TestClaudeSDKAliasesMemoryTools(t *testing.T) {
+	data, restore, err := aliasToolNames([]byte(`{
+        "tools":[{"name":"memory_search"},{"name":"other"}],
+        "tool_choice":{"type":"tool","name":"memory_search"},
+        "messages":[
+            {"role":"assistant","content":[{"type":"tool_use","name":"memory_search","input":{"name":"memory_search","value":9007199254740993}}]},
+            {"role":"user","content":[{"type":"tool_result","content":[{"type":"tool_reference","tool_name":"memory_search"}]}]}
+        ]
+    }`))
+	require.NoError(t, err)
+	assert.Equal(t, "memory_search_claude", gjson.GetBytes(data, "tools.0.name").String())
+	assert.Equal(t, "other", gjson.GetBytes(data, "tools.1.name").String())
+	assert.Equal(t, "memory_search_claude", gjson.GetBytes(data, "tool_choice.name").String())
+	assert.Equal(t, "memory_search_claude", gjson.GetBytes(data, "messages.0.content.0.name").String())
+	assert.Equal(t, `{"name":"memory_search","value":9007199254740993}`, gjson.GetBytes(data, "messages.0.content.0.input").Raw)
+	assert.Equal(t, "memory_search_claude", gjson.GetBytes(data, "messages.1.content.0.content.0.tool_name").String())
+	// Only tools declared by this request are restored.
+	assert.Equal(t, map[string]string{"memory_search_claude": "memory_search"}, restore)
+
+	for _, tc := range []struct {
+		name   string
+		stream bool
+		body   string
+		want   string
+	}{
+		{
+			name: "json",
+			body: `{"content":[{"type":"text","text":"memory_search_claude"},{"type":"tool_use","name":"memory_search_claude"},{"type":"tool_search_tool_result","content":{"tool_references":[{"type":"tool_reference","tool_name":"memory_search_claude"}]}}]}`,
+			want: `{"content":[{"type":"text","text":"memory_search_claude"},{"type":"tool_use","name":"memory_search"},{"type":"tool_search_tool_result","content":{"tool_references":[{"type":"tool_reference","tool_name":"memory_search"}]}}]}`,
+		},
+		{
+			name:   "stream tool search",
+			stream: true,
+			body:   "data: {\"content_block\":{\"type\":\"tool_search_tool_result\",\"content\":{\"tool_references\":[{\"type\":\"tool_reference\",\"tool_name\":\"memory_search_claude\"}]}}}\n",
+			want:   "data: {\"content_block\":{\"type\":\"tool_search_tool_result\",\"content\":{\"tool_references\":[{\"type\":\"tool_reference\",\"tool_name\":\"memory_search\"}]}}}\n",
+		},
+		{
+			name:   "stream",
+			stream: true,
+			body:   "event: content_block_start\ndata: {\"content_block\":{\"type\":\"tool_use\",\"name\":\"memory_search_claude\"}}\n\n",
+			want:   "event: content_block_start\ndata: {\"content_block\":{\"type\":\"tool_use\",\"name\":\"memory_search\"}}\n\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := restoreToolNames(io.NopCloser(strings.NewReader(tc.body)), tc.stream, restore)
+			require.NoError(t, err)
+			defer body.Close()
+			got, err := io.ReadAll(body)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(got))
+		})
+	}
 }
