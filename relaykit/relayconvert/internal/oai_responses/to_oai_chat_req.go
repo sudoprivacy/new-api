@@ -122,7 +122,7 @@ func validateResponsesRequestChatUnsupportedFields(req *dto.OpenAIResponsesReque
 		unsupported = append(unsupported, "context_management")
 	}
 	if len(unsupported) > 0 {
-		return fmt.Errorf("responses to chat conversion does not support stateful fields: %s", strings.Join(unsupported, ", "))
+		return fmt.Errorf("responses conversion does not support stateful fields: %s", strings.Join(unsupported, ", "))
 	}
 	return nil
 }
