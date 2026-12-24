@@ -91,7 +91,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	if err := decodeClaudeStreamFrame(data, &frame); err != nil {
 		return err
 	}
-	return handleStreamFrame(c, info, claudeInfo, data, &frame)
+	return handleStreamFrame(c, info, claudeInfo, data, &frame, nil)
 }
 
 func decodeClaudeStreamFrame(data string, frame *dto.ClaudeResponse) *types.NewAPIError {
@@ -103,7 +103,7 @@ func decodeClaudeStreamFrame(data string, frame *dto.ClaudeResponse) *types.NewA
 }
 
 // sudoapi: Use the decoded event for both forwarding and accounting.
-func handleStreamFrame(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string, frame *dto.ClaudeResponse) *types.NewAPIError {
+func handleStreamFrame(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string, frame *dto.ClaudeResponse, responses *relayconvert.ChatToResponsesStreamState) *types.NewAPIError {
 	if failure := claudeResponseError(frame, nil); failure != nil {
 		return failure
 	}
@@ -132,7 +132,7 @@ func handleStreamFrame(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *
 		if err := helper.ClaudeChunkData(c, *frame, data); err != nil {
 			return downstreamWriteError(err)
 		}
-	} else if info.RelayFormat == types.RelayFormatOpenAI {
+	} else if info.RelayFormat == types.RelayFormatOpenAI || responses != nil {
 		response := StreamResponseClaude2OpenAI(frame)
 
 		if !FormatClaudeResponseInfo(frame, response, claudeInfo) {
@@ -141,6 +141,14 @@ func handleStreamFrame(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *
 
 		countClaudeStreamBillableTools(c, info, frame)
 
+		// sudoapi: Convert Claude Messages for OpenAI Responses.
+		if responses != nil {
+			events, err := relayconvert.ChatCompletionsStreamChunkToResponsesEvents(response, responses)
+			if err != nil {
+				return types.NewError(err, types.ErrorCodeBadResponseBody, types.ErrOptionWithSkipRetry())
+			}
+			return writeClaudeResponsesEvents(c, events)
+		}
 		if err := helper.ObjectData(c, response); err != nil {
 			return downstreamWriteError(err)
 		}
@@ -198,6 +206,11 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		ResponseText: strings.Builder{},
 		Usage:        &dto.Usage{CommittedReply: service.TakeClaudeCommittedReply(resp)},
 	}
+	// sudoapi: Convert Claude Messages for OpenAI Responses.
+	var responses *relayconvert.ChatToResponsesStreamState
+	if info.RelayFormat == types.RelayFormatOpenAIResponses {
+		responses = relayconvert.NewChatToResponsesStreamState("", "")
+	}
 	var err *types.NewAPIError
 	var messageStarted, messageStopped, inputReported, outputReported, terminalUsageReported bool
 	// sudoapi: Measure Claude response timing from model content.
@@ -217,7 +230,7 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 			claudeInfo.Usage.CommittedReply = true
 			return
 		}
-		err = handleStreamFrame(c, info, claudeInfo, data, &frame)
+		err = handleStreamFrame(c, info, claudeInfo, data, &frame, responses)
 		// Upstream usage in this very frame remains valid if its downstream write fails.
 		if err != nil && !isStreamDeliveryFailure(err) {
 			if !messageStarted && !claudeInfo.Usage.CommittedReply && frame.Type == "error" &&
@@ -278,6 +291,12 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		return claudeInfo.Usage, failure
 	}
 	failure := HandleStreamFinalResponse(c, info, claudeInfo)
+	// sudoapi: Convert Claude Messages for OpenAI Responses.
+	if failure == nil && responses != nil {
+		usage := buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage)
+		responses.Usage = relayconvert.UsageFromChatUsage(&usage)
+		failure = writeClaudeResponsesEvents(c, relayconvert.FinalizeChatCompletionsStreamToResponses(responses))
+	}
 	if failure != nil {
 		info.StreamStatus.RecordError(failure.Error())
 	}
@@ -312,16 +331,25 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	}
 	var responseData []byte
 	switch info.RelayFormat {
-	case types.RelayFormatOpenAI:
+	case types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses:
 		openaiResponse := ResponseClaude2OpenAI(&claudeResponse)
 		openaiResponse.Usage = buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage)
 
 		// sudoapi: Quota in chat completions usage for sudowork.
-		if channel.IsSudoworkRequest(c) {
+		if info.RelayFormat == types.RelayFormatOpenAI && channel.IsSudoworkRequest(c) {
 			openaiResponse.Usage.Quota = service.CalculateTextQuota(c, info, &openaiResponse.Usage)
 		}
 
-		responseData, err = common.Marshal(openaiResponse)
+		var reply any = openaiResponse
+		// sudoapi: Convert Claude Messages for OpenAI Responses.
+		if info.RelayFormat == types.RelayFormatOpenAIResponses {
+			result, err := relayconvert.ConvertResponse(c, info, types.RelayFormatOpenAIResponses, openaiResponse)
+			if err != nil {
+				return types.NewError(err, types.ErrorCodeBadResponseBody)
+			}
+			reply = result.Value
+		}
+		responseData, err = common.Marshal(reply)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeBadResponseBody)
 		}

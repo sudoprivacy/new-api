@@ -61,9 +61,11 @@ data: {"type":"message_stop"}
 		{"messages_start", "event: message_start", types.RelayFormatClaude, false},
 		{"messages_body", "fixture-fragment", types.RelayFormatClaude, false},
 		{"chat_body", "fixture-fragment", types.RelayFormatOpenAI, false},
+		{"responses_body", "fixture-fragment", types.RelayFormatOpenAIResponses, false},
 		{"messages_terminal_usage", "event: message_delta", types.RelayFormatClaude, true},
 		{"messages_stop", "event: message_stop", types.RelayFormatClaude, true},
 		{"chat_done", "[DONE]", types.RelayFormatOpenAI, true},
+		{"responses_done", "event: response.completed", types.RelayFormatOpenAIResponses, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := &failingStreamWriter{httptest.NewRecorder(), tc.match}

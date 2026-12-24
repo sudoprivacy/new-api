@@ -22,9 +22,10 @@ func GetEndpointTypesByChannelType(channelType int, modelName string) []constant
 	//case constant.ChannelTypeJimeng:
 	//	endpointTypes = []constant.EndpointType{constant.EndpointTypeJimeng}
 	case constant.ChannelTypeAws:
-		fallthrough
-	case constant.ChannelTypeAnthropic, constant.ChannelTypeClaudeSDK:
 		endpointTypes = []constant.EndpointType{constant.EndpointTypeAnthropic, constant.EndpointTypeOpenAI}
+	// sudoapi: Convert Claude Messages for OpenAI Responses.
+	case constant.ChannelTypeAnthropic, constant.ChannelTypeClaudeSDK:
+		endpointTypes = []constant.EndpointType{constant.EndpointTypeAnthropic, constant.EndpointTypeOpenAI, constant.EndpointTypeOpenAIResponse}
 	case constant.ChannelTypeVertexAi:
 		fallthrough
 	case constant.ChannelTypeGemini:

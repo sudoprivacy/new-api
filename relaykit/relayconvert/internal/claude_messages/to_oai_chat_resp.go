@@ -109,13 +109,10 @@ func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextRe
 		Object:  "chat.completion",
 		Created: kitutil.GetTimestamp(),
 	}
-	var responseText string
+	var responseText strings.Builder
 	var responseThinking string
-	if len(claudeResponse.Content) > 0 {
-		responseText = claudeResponse.Content[0].GetText()
-		if claudeResponse.Content[0].Thinking != nil {
-			responseThinking = *claudeResponse.Content[0].Thinking
-		}
+	if len(claudeResponse.Content) > 0 && claudeResponse.Content[0].Thinking != nil {
+		responseThinking = *claudeResponse.Content[0].Thinking
 	}
 	tools := make([]dto.ToolCallResponse, 0)
 	thinkingContent := ""
@@ -138,8 +135,11 @@ func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextRe
 				thinkingContent = *message.Thinking
 			}
 		case "text":
-			responseText = message.GetText()
+			responseText.WriteString(message.GetText())
 		}
+	}
+	if responseText.Len() == 0 && len(claudeResponse.Content) > 0 {
+		responseText.WriteString(claudeResponse.Content[0].GetText())
 	}
 	choice := dto.OpenAITextResponseChoice{
 		Index: 0,
@@ -148,7 +148,7 @@ func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextRe
 		},
 		FinishReason: StopReasonClaudeToOpenAI(claudeResponse.StopReason),
 	}
-	choice.SetStringContent(responseText)
+	choice.SetStringContent(responseText.String())
 	if len(responseThinking) > 0 {
 		choice.ReasoningContent = &responseThinking
 	}
