@@ -26,8 +26,7 @@ type RetryParam struct {
 	nativeAdmissionRefusals int
 }
 
-// RelayRetryIndex counts dispatches for request overrides even when a native
-// scheduler refused a previous dispatch before selecting an account.
+// RelayRetryIndex also counts dispatches refused before inference.
 func (p *RetryParam) RelayRetryIndex() int {
 	return p.GetRetry() + p.nativeAdmissionRefusals
 }

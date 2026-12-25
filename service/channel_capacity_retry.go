@@ -38,6 +38,30 @@ func RecordClaudeStreamAdmissionRefusal(c *gin.Context, resp *http.Response, err
 	}
 }
 
+func hasClaudeAdmissionRefusal(c *gin.Context, err *types.NewAPIError) bool {
+	refusal, _ := c.Get(claudeAdmissionRefusalContext)
+	return isClaudeConversationStoreUnavailable(err) && refusal == err
+}
+
+// IsNewClaudeAdmissionRefusal preserves an inference attempt only when the
+// next attempt will exclude this hop in the same explicit group.
+func (p *RetryParam) IsNewClaudeAdmissionRefusal(failure *types.NewAPIError, channelID int) bool {
+	c := p.Ctx
+	if c.Request == nil || c.Request.Method != http.MethodPost || p.RequestPath != "/v1/messages" ||
+		p.TokenGroup == "" || p.TokenGroup == "auto" || channelID <= 0 ||
+		slices.Contains(p.ExhaustedChannels, channelID) {
+		return false
+	}
+	if hasClaudeAdmissionRefusal(c, failure) &&
+		(!c.Writer.Written() || common.HasOnlySSEPrelude(c)) &&
+		claudeConversationSubjects.applies(c.Request.Method, p.RequestPath, channelID, c.GetBool(claudeHeaderSessionContext)) {
+		return true
+	}
+	// Older native gateways can report exact capacity refusals without a subtype.
+	return managedNativeCapacityScope(c, failure, channelID) != "" ||
+		(legacyNativeCapacityScope(failure, p.ModelName) != "" && managedNativeCapacityOrigin(c, channelID) != "")
+}
+
 // RecordChannelFailure keeps the public failure separate from each attempt's
 // audit and the evidence required by the reset coordinator. The return
 // value allows a header-only session rejected before admission to try a signed channel.
@@ -158,8 +182,7 @@ func CanRetryAfterClaudePrelude(c *gin.Context, err *types.NewAPIError) bool {
 		return false
 	}
 	if isClaudeConversationStoreUnavailable(err) {
-		refusal, _ := c.Get(claudeAdmissionRefusalContext)
-		return refusal == err && requiresSignedClaudeChannel(c)
+		return hasClaudeAdmissionRefusal(c, err) && requiresSignedClaudeChannel(c)
 	}
 	nativeRefusal, _ := c.Get(nativeCapacityRefusalContext)
 	return (err != nil && nativeRefusal == err) || isChannelCapacity429(err) || isNativeAdmissionFailure(err) ||

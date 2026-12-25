@@ -238,23 +238,6 @@ func ShouldDisableRelayChannel(c *gin.Context, failure *types.NewAPIError) bool 
 	return ShouldDisableChannel(failure) && managedNativeCapacityScope(c, failure, c.GetInt("channel_id")) == ""
 }
 
-// IsNewManagedClaudeCapacityRefusal is limited to the native scheduler's
-// exact failure forms. Every skipped charge must exhaust a new channel in
-// the same explicit group. Cross-group retry uses its own counter semantics.
-func (p *RetryParam) IsNewManagedClaudeCapacityRefusal(failure *types.NewAPIError, channelID int) bool {
-	c := p.Ctx
-	if c.Request == nil || c.Request.Method != http.MethodPost || p.RequestPath != "/v1/messages" ||
-		p.TokenGroup == "" || p.TokenGroup == "auto" || channelID <= 0 ||
-		slices.Contains(p.ExhaustedChannels, channelID) {
-		return false
-	}
-	if managedNativeCapacityScope(c, failure, channelID) != "" {
-		return true
-	}
-	// Keep the retry budget compatible with gateways still on the older response contract.
-	return legacyNativeCapacityScope(failure, p.ModelName) != "" && managedNativeCapacityOrigin(c, channelID) != ""
-}
-
 // Finish is called once for each acquired attempt, including local errors
 // before dispatch. Only explicit pre-admission capacity evidence opens a gate.
 // Response headers and transport-only SSE writes do not start a model reply.
