@@ -35,6 +35,10 @@ func PrepareClaudeSDKConversation(c *gin.Context, info *relaycommon.RelayInfo) e
 	}
 	var metadata claudeConversationMetadata
 	if request, ok := info.Request.(*dto.ClaudeRequest); ok {
+		if scope := claudeOpenCodeTitleScope(c, request); scope != "" {
+			c.Set(claudeSDKSessionKey, scope)
+			return nil
+		}
 		metadata = parseClaudeConversationMetadata(request.Metadata)
 	}
 	callerIDs := claudeCallerSessionIDs(c.Request.Header)

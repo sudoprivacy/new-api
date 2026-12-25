@@ -298,6 +298,11 @@ func (c *ClaudeRequest) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// HasUnmodeledFields reports whether the request carries unfamiliar protocol extensions.
+func (c *ClaudeRequest) HasUnmodeledFields() bool {
+	return len(c.extra) != 0
+}
+
 // MarshalJSON re-attaches the unmodelled fields.
 //
 // With nothing extra to add it returns the plain struct encoding, byte for
