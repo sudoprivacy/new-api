@@ -16,10 +16,10 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// Local admission failures can advance to another managed channel without
+// Verified admission refusals can advance to another eligible channel without
 // spending an inference retry. Ordinary retry and response boundaries still apply.
 func retryAfterRelayFailure(c *gin.Context, p *service.RetryParam, failure *types.NewAPIError, channelID int) bool {
-	admissionOnly := common.RetryTimes > 0 && p.IsNewManagedClaudeCapacityRefusal(failure, channelID)
+	admissionOnly := common.RetryTimes > 0 && p.IsNewClaudeAdmissionRefusal(failure, channelID)
 	retrySignedSession := p.RecordChannelFailure(c, failure, channelID)
 	remaining := common.RetryTimes - p.GetRetry()
 	if admissionOnly {

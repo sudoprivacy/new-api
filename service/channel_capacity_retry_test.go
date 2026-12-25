@@ -501,9 +501,11 @@ func TestSignedStorageAdmissionRetryAfterTransportPrelude(t *testing.T) {
 		name, disposition, scheme string
 		unsigned, stale, output   bool
 		stream                    bool
+		noPrelude                 bool
 		want                      bool
 	}{
 		{name: "signed admission", disposition: "admission_refused", scheme: "https", want: true},
+		{name: "signed admission before any bytes", disposition: "admission_refused", scheme: "https", noPrelude: true, want: true},
 		{name: "signed admission after a prelude", disposition: "admission_refused", scheme: "https", stream: true, want: true},
 		{name: "unsigned stream error", disposition: "admission_refused", scheme: "https", stream: true, unsigned: true},
 		{name: "stream after assistant output", disposition: "admission_refused", scheme: "https", stream: true, output: true},
@@ -519,10 +521,12 @@ func TestSignedStorageAdmissionRetryAfterTransportPrelude(t *testing.T) {
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 			common.TrackSSEPrelude(c)
 			c.Header("Content-Type", "text/event-stream")
-			require.NoError(t, common.WriteSSEPrelude(c, ": PING\n\n"))
+			if !tc.noPrelude {
+				require.NoError(t, common.WriteSSEPrelude(c, ": PING\n\n"))
+			}
 			p := &RetryParam{Ctx: c, TokenGroup: group, ModelName: modelName, RequestPath: "/v1/messages"}
 			rateLimited := types.WithClaudeError(types.ClaudeError{Type: "upstream_rate_limit"}, http.StatusTooManyRequests)
-			require.True(t, CanRetryAfterClaudePrelude(c, rateLimited))
+			require.Equal(t, !tc.noPrelude, CanRetryAfterClaudePrelude(c, rateLimited))
 			p.RecordChannelFailure(c, rateLimited, 461)
 
 			makeResponse := func() *http.Response {
@@ -557,13 +561,22 @@ func TestSignedStorageAdmissionRetryAfterTransportPrelude(t *testing.T) {
 				response.StatusCode = http.StatusOK
 				RecordClaudeStreamAdmissionRefusal(c, response, refusal)
 			}
-			require.Equal(t, tc.want, CanRetryAfterClaudePrelude(c, refusal))
+			p.SetRetry(3)
+			require.Equal(t, tc.want && !tc.noPrelude, CanRetryAfterClaudePrelude(c, refusal))
+			admissionOnly := p.IsNewClaudeAdmissionRefusal(refusal, 462)
+			require.Equal(t, tc.want, admissionOnly)
+			require.False(t, p.IsNewClaudeAdmissionRefusal(refusal, 464), "unsigned channels cannot extend the budget")
 			p.RecordChannelFailure(c, refusal, 462)
+			require.False(t, p.IsNewClaudeAdmissionRefusal(refusal, 462), "the same channel may not extend the budget twice")
 			if !tc.want {
 				require.Equal(t, []int{461}, p.ExhaustedChannels)
 				return
 			}
 			require.Equal(t, []int{461, 462}, p.ExhaustedChannels)
+			p.KeepRetryAfterNativeAdmission()
+			p.IncreaseRetry()
+			require.Equal(t, 3, p.GetRetry())
+			require.Equal(t, 4, p.RelayRetryIndex())
 			next, _, err := CacheGetRandomSatisfiedChannel(p)
 			require.NoError(t, err)
 			require.NotNil(t, next)
