@@ -144,6 +144,18 @@ func StampClaudeConversationSubject(c *gin.Context, req *http.Request, channelID
 	}
 	headerOnly := claude != nil && len(claudeCallerSessionIDs(caller)) != 0 && metadata.id == ""
 	c.Set(claudeHeaderSessionContext, headerOnly)
+	if scope := claudeOpenCodeTitleScope(c, claude); scope != "" &&
+		(c.GetInt("channel_type") == constant.ChannelTypeClaudeSDK || claudeConversationSubjects.applies(req.Method, req.URL.Path, channelID, headerOnly)) {
+		caller = caller.Clone()
+		for _, header := range []string{"X-OpenCode-Session", "X-OpenCode-Session-ID", "X-OpenCode-Parent-Session-ID", claudeSessionAffinityHeader, "X-Parent-Session-ID"} {
+			caller.Del(header)
+			req.Header.Del(header)
+		}
+		caller.Set(claudeSessionIDHeader, scope)
+		req.Header.Set(claudeSessionIDHeader, scope)
+		metadata = claudeConversationMetadata{id: scope, explicit: true}
+		return claudeConversationSubjects.stamp(req, caller, channelID, userID, headerOnly, time.Now(), metadata)
+	}
 	// Routing always uses the original caller. Carry the SDK checkpoint ID only to
 	// compatible signed retries, signing each attempt with its own credential.
 	if session := currentClaudeSDKSession(c); session != "" {
