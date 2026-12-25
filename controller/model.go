@@ -15,12 +15,8 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/minimax"
 	"github.com/QuantumNous/new-api/relay/channel/moonshot"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
-	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
 )
@@ -209,50 +205,13 @@ func getModelListGroups(c *gin.Context) (modelListGroups, error) {
 }
 
 func ListModels(c *gin.Context, modelType int) {
-	acceptUnsetRatioModel := operation_setting.SelfUseModeEnabled
-	if !acceptUnsetRatioModel {
-		userId := c.GetInt("id")
-		if userId > 0 {
-			userSettings, _ := model.GetUserSetting(userId, false)
-			if userSettings.AcceptUnsetRatioModel {
-				acceptUnsetRatioModel = true
-			}
-		}
-	}
-
-	userModelNames := make([]string, 0)
-	groups, err := getModelListGroups(c)
+	userModelNames, ownerGroups, err := tokenModelCatalog(c)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
 			"message": "get user group failed",
 		})
 		return
-	}
-	ownerGroups := groups.ownerGroups
-	modelLimitEnable := common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled)
-	var tokenModelLimit map[string]bool
-	if modelLimitEnable {
-		s, ok := common.GetContextKey(c, constant.ContextKeyTokenModelLimit)
-		if ok {
-			tokenModelLimit, _ = s.(map[string]bool)
-		}
-		if tokenModelLimit == nil {
-			tokenModelLimit = map[string]bool{}
-		}
-	}
-	models := service.GetGroupsEnabledModels(ownerGroups)
-	for _, modelName := range models {
-		if modelLimitEnable {
-			matchingName := ratio_setting.FormatMatchingModelName(modelName)
-			if !tokenModelLimit[modelName] && !tokenModelLimit[matchingName] {
-				continue
-			}
-		}
-		if !acceptUnsetRatioModel && !helper.HasModelBillingConfig(modelName) {
-			continue
-		}
-		userModelNames = append(userModelNames, modelName)
 	}
 
 	ownerByModel := map[string]string{}
@@ -261,9 +220,7 @@ func ListModels(c *gin.Context, modelType int) {
 	}
 	userOpenAiModels := make([]dto.OpenAIModels, 0, len(userModelNames))
 	for _, modelName := range userModelNames {
-		entry := buildOpenAIModel(modelName, ownerByModel)
-		entry.AnthropicThinkingMode = service.RoutedClaudeThinkingMode(modelName, ownerGroups)
-		userOpenAiModels = append(userOpenAiModels, entry)
+		userOpenAiModels = append(userOpenAiModels, catalogModel(modelName, ownerByModel, ownerGroups))
 	}
 
 	switch modelType {
@@ -324,39 +281,4 @@ func EnabledListModels(c *gin.Context) {
 		"success": true,
 		"data":    model.GetEnabledModels(),
 	})
-}
-
-func RetrieveModel(c *gin.Context, modelType int) {
-	modelId := c.Param("model")
-	if aiModel, ok := openAIModelsMap[modelId]; ok {
-		// Map access yields a copy, so enriching it here cannot mutate the
-		// static table. This has to happen: retrieving one model used to return
-		// the bare static entry while listing the same model went through
-		// `buildOpenAIModel` and came back enriched, so the two endpoints
-		// disagreed about the same model's capabilities.
-		aiModel.SupportedEndpointTypes = model.GetModelSupportEndpointTypes(modelId)
-		enrichModelMetadata(&aiModel)
-		if groups, err := getModelListGroups(c); err == nil {
-			aiModel.AnthropicThinkingMode = service.RoutedClaudeThinkingMode(modelId, groups.ownerGroups)
-		}
-		switch modelType {
-		case constant.ChannelTypeAnthropic:
-			c.JSON(200, dto.NewAnthropicModel(
-				aiModel,
-				time.Unix(int64(aiModel.Created), 0).UTC().Format(time.RFC3339),
-			))
-		default:
-			c.JSON(200, aiModel)
-		}
-	} else {
-		openAIError := types.OpenAIError{
-			Message: fmt.Sprintf("The model '%s' does not exist", modelId),
-			Type:    "invalid_request_error",
-			Param:   "model",
-			Code:    "model_not_found",
-		}
-		c.JSON(200, gin.H{
-			"error": openAIError,
-		})
-	}
 }
