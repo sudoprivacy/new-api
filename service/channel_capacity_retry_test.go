@@ -526,7 +526,7 @@ func TestSignedStorageAdmissionRetryAfterTransportPrelude(t *testing.T) {
 			}
 			p := &RetryParam{Ctx: c, TokenGroup: group, ModelName: modelName, RequestPath: "/v1/messages"}
 			rateLimited := types.WithClaudeError(types.ClaudeError{Type: "upstream_rate_limit"}, http.StatusTooManyRequests)
-			require.True(t, CanRetryAfterClaudePrelude(c, rateLimited))
+			require.Equal(t, !tc.noPrelude, CanRetryAfterClaudePrelude(c, rateLimited))
 			p.RecordChannelFailure(c, rateLimited, 461)
 
 			makeResponse := func() *http.Response {
