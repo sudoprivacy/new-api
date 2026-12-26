@@ -656,3 +656,57 @@ func TestTerminalMessagesErrorKeepsVerifiedAdmissionCauseAcrossOriginFailure(t *
 		})
 	}
 }
+
+func TestExpiredClaudeHopCredentialCanRetryAfterTransportPrelude(t *testing.T) {
+	previous := claudeConversationSubjects
+	claudeConversationSubjects = &claudeConversationFederation{channels: map[int]bool{461: true, 462: true}}
+	t.Cleanup(func() { claudeConversationSubjects = previous })
+
+	const (
+		authError    = `{"code":"API_KEY_EXPIRED","message":"API key has expired"}`
+		sessionError = `{"type":"error","error":{"type":"api_key_expired","message":"API key has expired"}}`
+	)
+	for _, tc := range []struct {
+		name, body           string
+		status               int
+		signed, output, want bool
+	}{
+		{"signed gateway authentication", authError, 403, true, false, true},
+		{"signed transactional admission", sessionError, 403, true, false, true},
+		{"unsigned message", authError, 403, false, false, false},
+		{"unrelated status", authError, 502, true, false, false},
+		{"assistant already started", authError, 403, true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			common.TrackSSEPrelude(c)
+			c.Header("Content-Type", "text/event-stream")
+			require.NoError(t, common.WriteSSEPrelude(c, ": PING\n\n"))
+			if tc.output {
+				_, err := c.Writer.WriteString("event: message_start\n\n")
+				require.NoError(t, err)
+			}
+			hop := httptest.NewRequest(http.MethodPost, "https://worker.example/v1/messages", nil)
+			hop.Header.Set(claudeConversationAccountingModeHeader, claudeConversationAccountingMode)
+			if tc.signed {
+				hop.Header.Set(claudeConversationSubjectHeader, "fixture signed outgoing assertion")
+			}
+			failure := DecodeClaudeHTTPError(c, &http.Response{
+				Request: hop, StatusCode: tc.status,
+				Body: io.NopCloser(strings.NewReader(tc.body)),
+			}, "")
+			require.Equal(t, tc.want, CanRetryAfterClaudePrelude(c, failure))
+			p := &RetryParam{Ctx: c, RequestPath: c.Request.URL.Path, TokenGroup: "team"}
+			require.Equal(t, tc.want, p.IsNewClaudeAdmissionRefusal(failure, 461))
+			require.False(t, p.IsNewClaudeAdmissionRefusal(failure, 463), "the channel must be enrolled")
+			p.RecordChannelFailure(c, failure, 461)
+			if tc.want {
+				require.Equal(t, []int{461}, p.ExhaustedChannels)
+				require.True(t, requiresSignedClaudeChannel(c))
+			} else {
+				require.Empty(t, p.ExhaustedChannels)
+			}
+		})
+	}
+}

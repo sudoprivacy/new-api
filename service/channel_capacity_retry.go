@@ -16,15 +16,20 @@ import (
 
 const claudeAdmissionRefusalContext = "claude_conversation_admission_refusal"
 const nativeCapacityRefusalContext = "native_capacity_refusal"
+const claudeExpiredHopKey = "api_key_expired"
 
-// RecordClaudeAdmissionRefusal consumes the private disposition on a signed
-// gateway hop. It belongs to this error, not to any later attempt.
+// RecordClaudeAdmissionRefusal binds a verified storage or credential
+// rejection to the signed gateway attempt that returned it.
 func RecordClaudeAdmissionRefusal(c *gin.Context, resp *http.Response, err *types.NewAPIError) {
 	values := resp.Header.Values(claudeConversationAccountingHeader)
 	resp.Header.Del(claudeConversationAccountingHeader)
-	if len(values) == 1 && values[0] == "admission_refused" && isAuthenticatedClaudeHop(resp) &&
-		resp.StatusCode == http.StatusServiceUnavailable && isClaudeConversationStoreUnavailable(err) &&
-		resp.Request.Header.Get(claudeConversationAccountingModeHeader) == claudeConversationAccountingMode {
+	if !isAuthenticatedClaudeHop(resp) || resp.Request.Header.Get(claudeConversationAccountingModeHeader) != claudeConversationAccountingMode {
+		return
+	}
+	storeRefused := len(values) == 1 && values[0] == "admission_refused" &&
+		resp.StatusCode == http.StatusServiceUnavailable && isClaudeConversationStoreUnavailable(err)
+	keyExpired := resp.StatusCode == http.StatusForbidden && isClaudeExpiredHopKey(err)
+	if storeRefused || keyExpired {
 		c.Set(claudeAdmissionRefusalContext, err)
 	}
 }
@@ -40,7 +45,11 @@ func RecordClaudeStreamAdmissionRefusal(c *gin.Context, resp *http.Response, err
 
 func hasClaudeAdmissionRefusal(c *gin.Context, err *types.NewAPIError) bool {
 	refusal, _ := c.Get(claudeAdmissionRefusalContext)
-	return isClaudeConversationStoreUnavailable(err) && refusal == err
+	return (isClaudeConversationStoreUnavailable(err) || isClaudeExpiredHopKey(err)) && refusal == err
+}
+
+func isClaudeExpiredHopKey(err *types.NewAPIError) bool {
+	return err != nil && err.StatusCode == http.StatusForbidden && err.ToClaudeError().Type == claudeExpiredHopKey
 }
 
 // IsNewClaudeAdmissionRefusal preserves an inference attempt only when the
@@ -129,9 +138,10 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	storeOutage := enrolled && isClaudeConversationStoreUnavailable(err)
 	checkpointUnavailable := beforeOutput && isClaudeCheckpointsDisabled(c, err)
 	sdkHopFailure := (uncommitted || preludeRetry) && isClaudeSDKHopFailure(p.RequestPath, err)
+	expiredHopKey := beforeOutput && messagesRequest && isClaudeExpiredHopKey(err) && hasClaudeAdmissionRefusal(c, err)
 	if !admission && !isChannelCapacity429(err) && !checkpointConflict && !storeOutage &&
 		!checkpointUnavailable && !originFailure && !retrySignedSession && !sdkHopFailure && !capabilityRefusal &&
-		nativeScope == "" {
+		!expiredHopKey && nativeScope == "" {
 		return false
 	}
 	// Within this request, do not resend to a channel that just refused it.
@@ -191,6 +201,9 @@ func CanRetryAfterClaudePrelude(c *gin.Context, err *types.NewAPIError) bool {
 	}
 	if isClaudeConversationStoreUnavailable(err) {
 		return hasClaudeAdmissionRefusal(c, err) && requiresSignedClaudeChannel(c)
+	}
+	if isClaudeExpiredHopKey(err) {
+		return hasClaudeAdmissionRefusal(c, err)
 	}
 	nativeRefusal, _ := c.Get(nativeCapacityRefusalContext)
 	return (err != nil && nativeRefusal == err) || isChannelCapacity429(err) || isNativeAdmissionFailure(err) ||
