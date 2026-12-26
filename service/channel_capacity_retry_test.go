@@ -584,3 +584,75 @@ func TestSignedStorageAdmissionRetryAfterTransportPrelude(t *testing.T) {
 		})
 	}
 }
+
+func TestTerminalMessagesErrorKeepsVerifiedAdmissionCauseAcrossOriginFailure(t *testing.T) {
+	previous := claudeConversationSubjects
+	claudeConversationSubjects = &claudeConversationFederation{channels: map[int]bool{461: true, 462: true}}
+	t.Cleanup(func() { claudeConversationSubjects = previous })
+
+	for _, tc := range []struct {
+		name                                string
+		unsigned, prelude, unverifiedHop    bool
+		output, typedFailure, wantAdmission bool
+	}{
+		{name: "verified before headers", wantAdmission: true},
+		{name: "verified after an SSE prelude", prelude: true, wantAdmission: true},
+		{name: "later unverified storage error", unverifiedHop: true, wantAdmission: true},
+		{name: "unsigned storage error", unsigned: true},
+		{name: "after assistant output", output: true},
+		{name: "later typed failure", typedFailure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			common.TrackSSEPrelude(c)
+			c.Header("Content-Type", "text/event-stream")
+			if tc.prelude {
+				require.NoError(t, common.WriteSSEPrelude(c, ": PING\n\n"))
+			}
+			p := &RetryParam{Ctx: c, RequestPath: "/v1/messages", TokenGroup: "team"}
+			hop := httptest.NewRequest(http.MethodPost, "https://worker.example/v1/messages", nil)
+			hop.Header.Set(claudeConversationAccountingModeHeader, claudeConversationAccountingMode)
+			if !tc.unsigned {
+				hop.Header.Set(claudeConversationSubjectHeader, "fixture signed outgoing assertion")
+			}
+			admission := DecodeClaudeHTTPError(c, &http.Response{
+				Request: hop, StatusCode: http.StatusServiceUnavailable,
+				Header: http.Header{claudeConversationAccountingHeader: {"admission_refused"}},
+				Body: io.NopCloser(strings.NewReader(
+					`{"type":"error","error":{"type":"conversation_store_unavailable","message":"The SDK conversation store is temporarily unavailable"}}`)),
+			}, "")
+			require.Equal(t, !tc.unsigned, hasClaudeAdmissionRefusal(c, admission))
+			p.RecordChannelFailure(c, admission, 461)
+			if tc.unverifiedHop {
+				unverified := DecodeClaudeHTTPError(c, &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Body: io.NopCloser(strings.NewReader(
+						`{"type":"error","error":{"type":"conversation_store_unavailable","message":"Another gateway error"}}`)),
+				}, "")
+				p.RecordChannelFailure(c, unverified, 463)
+				require.Same(t, admission, p.TerminalError)
+			}
+			if tc.output {
+				_, err := c.Writer.WriteString("event: message_start\n\n")
+				require.NoError(t, err)
+			}
+			status := 530 // The final hop's tunnel cannot reach its origin.
+			body := `{"message":"Tunnel connector unavailable"}`
+			if tc.typedFailure {
+				status = http.StatusConflict
+				body = `{"type":"error","error":{"type":"session_backend_conflict","message":"Conversation binding conflict"}}`
+			}
+			last := DecodeClaudeHTTPError(c, &http.Response{
+				StatusCode: status, Body: io.NopCloser(strings.NewReader(body)),
+			}, "")
+			p.RecordChannelFailure(c, last, 462)
+			if tc.wantAdmission {
+				require.Same(t, admission, p.TerminalError)
+				require.Equal(t, http.StatusServiceUnavailable, p.TerminalError.StatusCode)
+			} else {
+				require.Same(t, last, p.TerminalError)
+			}
+		})
+	}
+}
