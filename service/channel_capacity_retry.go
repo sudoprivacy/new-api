@@ -67,8 +67,9 @@ func (p *RetryParam) IsNewClaudeAdmissionRefusal(failure *types.NewAPIError, cha
 // value allows a header-only session rejected before admission to try a signed channel.
 func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError, channelID int) bool {
 	uncommitted := !c.Writer.Written()
+	beforeOutput := uncommitted || common.HasOnlySSEPrelude(c)
 	nativeScope := ""
-	if uncommitted || common.HasOnlySSEPrelude(c) {
+	if beforeOutput {
 		nativeScope = managedNativeCapacityScope(c, err, channelID)
 	}
 	if nativeScope != "" && p.RequestPath == "/v1/messages" {
@@ -76,12 +77,21 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	}
 	admission := nativeScope != nativeModelScope && isNativeAdmissionFailure(err)
 	capabilityRefusal := uncommitted && isChannelCapabilityRefusal(p.RequestPath, err)
+	messagesRequest := p.RequestPath == "/v1/messages"
+	originHTTPFailure := messagesRequest && err != nil &&
+		err.GetErrorCode() == types.ErrorCodeBadResponseStatusCode && err.StatusCode >= http.StatusInternalServerError
+	// A fallback origin can be unavailable before answering with a Messages
+	// error. Keep an authenticated checkpoint admission failure as the public
+	// cause, while leaving the latest attempt's status and retry rules intact.
+	keepVerifiedAdmission := messagesRequest && beforeOutput && hasClaudeAdmissionRefusal(c, p.TerminalError) &&
+		(originHTTPFailure || (isClaudeConversationStoreUnavailable(err) && !hasClaudeAdmissionRefusal(c, err)))
 	keepTerminal := isChannelCapacity429(p.TerminalError) || isClaudeCheckpointRejection(p.TerminalError) ||
 		isClaudeCheckpointsDisabled(c, p.TerminalError) ||
 		isClaudeSDKHopFailure(p.RequestPath, p.TerminalError) ||
 		isChannelCapabilityRefusal(p.RequestPath, p.TerminalError) ||
 		(requiresSignedClaudeChannel(c) && isClaudeConversationStoreUnavailable(p.TerminalError))
-	if (!admission && !capabilityRefusal && nativeScope == "") || !keepTerminal || types.IsSkipRetryError(err) {
+	preferPrevious := keepVerifiedAdmission || (keepTerminal && (admission || capabilityRefusal || nativeScope != ""))
+	if !preferPrevious || types.IsSkipRetryError(err) {
 		p.TerminalError = err
 	}
 	_, pinned := c.Get("specific_channel_id")
@@ -100,9 +110,7 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	// failed rebuild on the same channel within this request.
 	checkpointConflict := uncommitted && isClaudeCheckpointRejection(err)
 	// Spend the existing retry budget on other eligible channels after an origin error.
-	originFailure := uncommitted && p.RequestPath == "/v1/messages" && err != nil &&
-		err.GetErrorCode() == types.ErrorCodeBadResponseStatusCode && err.StatusCode >= http.StatusInternalServerError &&
-		operation_setting.ShouldRetryByStatusCode(err.StatusCode)
+	originFailure := uncommitted && originHTTPFailure && operation_setting.ShouldRetryByStatusCode(err.StatusCode)
 	headerOnly := c.GetBool(claudeHeaderSessionContext)
 	enrolled := (uncommitted || preludeRetry) && c.Request != nil &&
 		claudeConversationSubjects.applies(c.Request.Method, p.RequestPath, channelID, headerOnly)
@@ -119,7 +127,7 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 		requireSignedClaudeChannel(c, headerOnly)
 	}
 	storeOutage := enrolled && isClaudeConversationStoreUnavailable(err)
-	checkpointUnavailable := (uncommitted || common.HasOnlySSEPrelude(c)) && isClaudeCheckpointsDisabled(c, err)
+	checkpointUnavailable := beforeOutput && isClaudeCheckpointsDisabled(c, err)
 	sdkHopFailure := (uncommitted || preludeRetry) && isClaudeSDKHopFailure(p.RequestPath, err)
 	if !admission && !isChannelCapacity429(err) && !checkpointConflict && !storeOutage &&
 		!checkpointUnavailable && !originFailure && !retrySignedSession && !sdkHopFailure && !capabilityRefusal &&
