@@ -164,7 +164,7 @@ func StampClaudeConversationSubject(c *gin.Context, req *http.Request, channelID
 	// compatible signed retries, signing each attempt with its own credential.
 	session := currentClaudeSDKSession(c)
 	affinity := caller.Values("X-OpenCode-Session")
-	if session == "" && signed && len(affinity) != 0 {
+	if session == "" && signed && len(affinity) != 0 && metadata.id != "" {
 		root, err := resolveClaudeConversationID(claudeCallerSessionIDs(caller), metadata)
 		if err != nil {
 			return err
@@ -228,6 +228,16 @@ func (s *claudeConversationFederation) stamp(req *http.Request, caller http.Head
 	// subject is independent of channel; each signed assertion binds its hop.
 	subject := s.signature("owner\x00" + strconv.Itoa(userID))
 	hop := sha256.Sum256([]byte(credential))
+	if headerOnly && len(ids) == 1 && metadata.id == "" && !metadata.explicit {
+		root := canonicalClaudeConversationID(ids[0], true)
+		branch, err := openCodeCheckpointID(caller, root)
+		if err != nil {
+			return err
+		}
+		if branch != root {
+			ids = []string{branch}
+		}
+	}
 	// Keep an explicit caller ID across enrolled channel retries. sudoapi
 	// validates its cardinality and checks it against body metadata.
 	if len(ids) != 0 {
