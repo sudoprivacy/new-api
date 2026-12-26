@@ -144,8 +144,12 @@ func StampClaudeConversationSubject(c *gin.Context, req *http.Request, channelID
 	}
 	headerOnly := claude != nil && len(claudeCallerSessionIDs(caller)) != 0 && metadata.id == ""
 	c.Set(claudeHeaderSessionContext, headerOnly)
+	signed := claudeConversationSubjects.applies(req.Method, req.URL.Path, channelID, headerOnly)
 	if scope := claudeOpenCodeTitleScope(c, claude); scope != "" &&
-		(c.GetInt("channel_type") == constant.ChannelTypeClaudeSDK || claudeConversationSubjects.applies(req.Method, req.URL.Path, channelID, headerOnly)) {
+		(c.GetInt("channel_type") == constant.ChannelTypeClaudeSDK || signed) {
+		if err := scopeOpenCodeMetadata(req, metadata, scope); err != nil {
+			return err
+		}
 		caller = caller.Clone()
 		for _, header := range []string{"X-OpenCode-Session", "X-OpenCode-Session-ID", "X-OpenCode-Parent-Session-ID", claudeSessionAffinityHeader, "X-Parent-Session-ID"} {
 			caller.Del(header)
@@ -158,15 +162,32 @@ func StampClaudeConversationSubject(c *gin.Context, req *http.Request, channelID
 	}
 	// Routing always uses the original caller. Carry the SDK checkpoint ID only to
 	// compatible signed retries, signing each attempt with its own credential.
-	if session := currentClaudeSDKSession(c); session != "" {
-		kind := c.GetInt("channel_type")
-		if kind == constant.ChannelTypeClaudeSDK || kind == constant.ChannelTypeAnthropic &&
-			claudeConversationSubjects.applies(req.Method, req.URL.Path, channelID, headerOnly) {
-			caller = caller.Clone()
-			caller.Set(claudeSessionIDHeader, session)
-			req.Header.Set(claudeSessionIDHeader, session)
-			metadata = claudeConversationMetadata{id: session, explicit: true}
+	session := currentClaudeSDKSession(c)
+	affinity := caller.Values("X-OpenCode-Session")
+	if session == "" && signed && len(affinity) != 0 && metadata.id != "" {
+		root, err := resolveClaudeConversationID(claudeCallerSessionIDs(caller), metadata)
+		if err != nil {
+			return err
 		}
+		checkpoint, err := openCodeCheckpointID(caller, root)
+		if err != nil {
+			return err
+		}
+		if checkpoint != root {
+			session = checkpoint
+		}
+	}
+	kind := c.GetInt("channel_type")
+	if session != "" && (kind == constant.ChannelTypeClaudeSDK || kind == constant.ChannelTypeAnthropic && signed) {
+		if len(affinity) == 1 && canonicalClaudeConversationID(affinity[0], true) == canonicalClaudeConversationID(metadata.id, metadata.explicit) {
+			if err := scopeOpenCodeMetadata(req, metadata, session); err != nil {
+				return err
+			}
+		}
+		caller = caller.Clone()
+		caller.Set(claudeSessionIDHeader, session)
+		req.Header.Set(claudeSessionIDHeader, session)
+		metadata = claudeConversationMetadata{id: session, explicit: true}
 	}
 	return claudeConversationSubjects.stamp(req, caller, channelID, userID, headerOnly, time.Now(), metadata)
 }
