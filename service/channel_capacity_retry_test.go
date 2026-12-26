@@ -710,3 +710,62 @@ func TestExpiredClaudeHopCredentialCanRetryAfterTransportPrelude(t *testing.T) {
 		})
 	}
 }
+
+func TestTerminalMessagesErrorRetainsRateLimitAfterTunnelFailure(t *testing.T) {
+	previous := claudeConversationSubjects
+	claudeConversationSubjects = &claudeConversationFederation{channels: map[int]bool{461: true, 462: true, 463: true}}
+	t.Cleanup(func() { claudeConversationSubjects = previous })
+
+	for _, tc := range []struct {
+		name                  string
+		path                  string
+		prelude, output       bool
+		laterTyped, wantLimit bool
+	}{
+		{name: "before HTTP headers", path: "/v1/messages", wantLimit: true},
+		{name: "after only a keepalive", path: "/v1/messages", prelude: true, wantLimit: true},
+		{name: "after assistant output", path: "/v1/messages", output: true},
+		{name: "later typed error", path: "/v1/messages", laterTyped: true},
+		{name: "other API", path: "/v1/chat/completions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, tc.path, nil)
+			common.TrackSSEPrelude(c)
+			p := &RetryParam{Ctx: c, RequestPath: tc.path, TokenGroup: "team"}
+			decode := func(status int, body string, headers http.Header) *types.NewAPIError {
+				return DecodeClaudeHTTPError(c, &http.Response{
+					StatusCode: status, Header: headers, Body: io.NopCloser(strings.NewReader(body)),
+				}, "")
+			}
+
+			admission := decode(503, `{"type":"error","error":{"type":"conversation_store_unavailable","message":"Store unavailable"}}`, nil)
+			p.RecordChannelFailure(c, admission, 461)
+			rate := decode(429, `{"type":"error","error":{"type":"upstream_rate_limit","message":"Upstream rate limit"}}`,
+				http.Header{"Retry-After": {"61"}})
+			p.RecordChannelFailure(c, rate, 462)
+			require.Same(t, rate, p.TerminalError)
+
+			if tc.prelude {
+				require.NoError(t, common.WriteSSEPrelude(c, ": PING\n\n"))
+			}
+			if tc.output {
+				_, err := c.Writer.WriteString("event: message_start\n\n")
+				require.NoError(t, err)
+			}
+			last := decode(530, `{"message":"Tunnel connector unavailable"}`, nil)
+			if tc.laterTyped {
+				last = decode(409, `{"type":"error","error":{"type":"checkpoint_mismatch","message":"Checkpoint mismatch"}}`, nil)
+			}
+			p.RecordChannelFailure(c, last, 463)
+			if tc.wantLimit {
+				require.Same(t, rate, p.TerminalError)
+				retryAfter, _ := claudeRetryGuidance(c, p.TerminalError)
+				require.NotNil(t, retryAfter)
+				require.Equal(t, uint64(61), *retryAfter)
+			} else {
+				require.Same(t, last, p.TerminalError)
+			}
+		})
+	}
+}
