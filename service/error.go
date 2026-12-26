@@ -99,6 +99,7 @@ func relayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 	var errResponse struct {
 		dto.GeneralErrorResponse
 		Type json.RawMessage `json:"type"`
+		Code json.RawMessage `json:"code"`
 	}
 	responseBodyText := string(responseBody)
 	responseBodyPreview := common.LocalLogPreview(responseBodyText)
@@ -118,6 +119,11 @@ func relayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 			newApiErr.Err = fmt.Errorf("bad response status code %d", resp.StatusCode)
 		}
 		return
+	}
+
+	if format == types.RelayFormatClaude && resp.StatusCode == http.StatusForbidden &&
+		len(errResponse.Error) == 0 && string(errResponse.Code) == `"API_KEY_EXPIRED"` {
+		return types.WithClaudeError(types.ClaudeError{Type: claudeExpiredHopKey, Message: errResponse.Message}, resp.StatusCode)
 	}
 
 	if common.GetJsonType(errResponse.Error) == "object" {
