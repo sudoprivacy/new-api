@@ -99,7 +99,11 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 		isClaudeSDKHopFailure(p.RequestPath, p.TerminalError) ||
 		isChannelCapabilityRefusal(p.RequestPath, p.TerminalError) ||
 		(requiresSignedClaudeChannel(c) && isClaudeConversationStoreUnavailable(p.TerminalError))
-	preferPrevious := keepVerifiedAdmission || (keepTerminal && (admission || capabilityRefusal || nativeScope != ""))
+	// Keep an actionable capacity refusal and its retry guidance when a later
+	// tunnel failure contributes no Claude error before any assistant output.
+	keepRateLimit := originHTTPFailure && beforeOutput && requiresSignedClaudeChannel(c) &&
+		isChannelCapacity429(p.TerminalError)
+	preferPrevious := keepVerifiedAdmission || keepRateLimit || (keepTerminal && (admission || capabilityRefusal || nativeScope != ""))
 	if !preferPrevious || types.IsSkipRetryError(err) {
 		p.TerminalError = err
 	}
