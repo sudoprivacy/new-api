@@ -747,7 +747,9 @@ func TestTerminalMessagesErrorRetainsRateLimitAfterTunnelFailure(t *testing.T) {
 			require.Same(t, rate, p.TerminalError)
 
 			if tc.prelude {
+				c.Header("Content-Type", "text/event-stream")
 				require.NoError(t, common.WriteSSEPrelude(c, ": PING\n\n"))
+				require.True(t, common.HasOnlySSEPrelude(c))
 			}
 			if tc.output {
 				_, err := c.Writer.WriteString("event: message_start\n\n")
