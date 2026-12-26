@@ -4,6 +4,7 @@ package service
 
 import (
 	"crypto/ed25519"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -28,6 +29,7 @@ func TestOpenCodeTitleUsesIndependentSignedHopScope(t *testing.T) {
 	const title = `{"model":"claude-sonnet-5-5","max_tokens":32000,"stream":true,
 		"system":[{"type":"text","text":"You name conversations so the user can find them later in a list of past sessions.\n\nYou will receive the first message of a conversation."}],
 		"messages":[{"role":"user","content":[{"type":"text","text":"Here is the first message of the conversation:\n\n<message>\nHello\n</message>\n\nReply with only the title."}]}]}`
+	const declared = `"metadata":{"user_id":"{\"device_id\":\"fixture\",\"session_id\":\"ses_parent\"}"},`
 	var previousTitle string
 	for _, tc := range []struct {
 		name, body string
@@ -35,6 +37,8 @@ func TestOpenCodeTitleUsesIndependentSignedHopScope(t *testing.T) {
 	}{
 		{"initial title", title, true},
 		{"another title request on the same branch", title, true},
+		{"title with matching companion metadata", strings.Replace(title, `"stream":true,`, `"stream":true,`+declared, 1), true},
+		{"title with empty metadata", strings.Replace(title, `"stream":true,`, `"stream":true,"metadata":{},`, 1), true},
 		{"tool-free primary", strings.Replace(title, "Reply with only the title.", "Continue this conversation.", 1), false},
 		{"request using another feature", strings.Replace(title, `"stream":true`, `"stream":true,"safeguards":[]`, 1), false},
 	} {
@@ -60,7 +64,8 @@ func TestOpenCodeTitleUsesIndependentSignedHopScope(t *testing.T) {
 				if kind == constant.ChannelTypeClaudeSDK {
 					require.NoError(t, PrepareClaudeSDKConversation(caller, info))
 				}
-				hop := httptest.NewRequest(http.MethodPost, "https://fixture.invalid/v1/messages", nil)
+				hop, err := http.NewRequest(http.MethodPost, "https://fixture.invalid/v1/messages", strings.NewReader(tc.body))
+				require.NoError(t, err)
 				hop.Header = before.Clone()
 				hop.Header.Set("X-Api-Key", "fixture")
 				require.NoError(t, StampClaudeConversationSubject(caller, hop, 41+index, 7, &payload))
@@ -72,6 +77,17 @@ func TestOpenCodeTitleUsesIndependentSignedHopScope(t *testing.T) {
 					require.NoError(t, err)
 					require.Empty(t, hop.Header.Get("X-OpenCode-Session-ID"))
 					require.Empty(t, hop.Header.Get(claudeConversationParentHeader))
+					wire, err := io.ReadAll(hop.Body)
+					require.NoError(t, err)
+					var outbound dto.ClaudeRequest
+					require.NoError(t, common.Unmarshal(wire, &outbound))
+					if parseClaudeConversationMetadata(payload.Metadata).id != "" {
+						require.Equal(t, scope, parseClaudeConversationMetadata(outbound.Metadata).id)
+						require.Contains(t, string(outbound.Metadata), "device_id")
+					} else {
+						require.Equal(t, payload.Metadata, outbound.Metadata)
+					}
+					require.Equal(t, payload.Messages, outbound.Messages)
 				} else {
 					require.Equal(t, "ses_child", scope)
 				}

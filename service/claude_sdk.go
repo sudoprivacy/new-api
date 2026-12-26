@@ -48,16 +48,17 @@ func PrepareClaudeSDKConversation(c *gin.Context, info *relaycommon.RelayInfo) e
 	}
 	id := canonicalClaudeConversationID(metadata.id, metadata.explicit)
 	headerOnly := id == "" && len(callerIDs) != 0
-	if headerOnly {
-		root, err = openCodeCheckpointID(c.Request.Header, root)
+	if root != "" && claudeConversationSubjects.applies(http.MethodPost, "/v1/messages", info.GetChannelID(), headerOnly) {
+		id, err = openCodeCheckpointID(c.Request.Header, root)
 		if err != nil {
 			return err
 		}
-	}
-	if root != "" && claudeConversationSubjects.applies(http.MethodPost, "/v1/messages", info.GetChannelID(), headerOnly) {
-		id = root
 	} else if id == "" && root != "" {
-		id = scopedClaudeSDKHeader(info, root)
+		checkpoint, err := openCodeCheckpointID(c.Request.Header, root)
+		if err != nil {
+			return err
+		}
+		id = scopedClaudeSDKHeader(info, checkpoint)
 	} else if id == "" && !info.IsChannelTest {
 		id, err = claudeSDKSessionAlias(c, info)
 		if err != nil {
