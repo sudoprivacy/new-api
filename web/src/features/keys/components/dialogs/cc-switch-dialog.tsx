@@ -28,6 +28,9 @@ import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { getUserModels } from '@/lib/api'
 
+import { addPrivacyConfig, type PrivacyMode } from './claude-privacy'
+import { ClaudePrivacyPanel } from './claude-privacy-panel'
+
 const APP_CONFIGS = {
   claude: {
     label: 'Claude',
@@ -70,7 +73,8 @@ function buildCCSwitchURL(
   app: string,
   name: string,
   models: Record<string, string>,
-  apiKey: string
+  apiKey: string,
+  privacy: PrivacyMode
 ): string {
   const serverAddress = getServerAddress()
   const endpoint = app === 'codex' ? serverAddress + '/v1' : serverAddress
@@ -83,6 +87,7 @@ function buildCCSwitchURL(
   for (const [k, v] of Object.entries(models)) {
     if (v) params.set(k, v)
   }
+  addPrivacyConfig(params, app, privacy)
   params.set('homepage', serverAddress)
   params.set('enabled', 'true')
   return `ccswitch://v1/import?${params.toString()}`
@@ -96,6 +101,7 @@ interface Props {
 
 export function CCSwitchDialog(props: Props) {
   const { t } = useTranslation()
+  const [privacy, setPrivacy] = useState<PrivacyMode>('light')
   const [app, setApp] = useState<AppType>('claude')
   const [name, setName] = useState<string>(APP_CONFIGS.claude.defaultName)
   const [models, setModels] = useState<Record<string, string>>({})
@@ -117,6 +123,7 @@ export function CCSwitchDialog(props: Props) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setModels({})
 
+      setPrivacy('light')
       setApp('claude')
 
       setName(APP_CONFIGS.claude.defaultName)
@@ -140,7 +147,7 @@ export function CCSwitchDialog(props: Props) {
     const key = props.tokenKey.startsWith('sk-')
       ? props.tokenKey
       : `sk-${props.tokenKey}`
-    const url = buildCCSwitchURL(app, name, models, key)
+    const url = buildCCSwitchURL(app, name, models, key, privacy)
     window.open(url, '_blank')
     props.onOpenChange(false)
   }
@@ -199,6 +206,10 @@ export function CCSwitchDialog(props: Props) {
             allowCustomValue={true}
           />
         </div>
+
+        {app === 'claude' && props.open && (
+          <ClaudePrivacyPanel mode={privacy} onChange={setPrivacy} />
+        )}
 
         {currentConfig.modelFields.map((field) => (
           <div key={field.key} className='space-y-2'>

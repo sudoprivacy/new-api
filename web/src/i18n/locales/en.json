@@ -5349,6 +5349,15 @@
     "Delete chat": "Delete chat",
     "Delete this chat?": "Delete this chat?",
     "This chat and its messages will be deleted. Other chats will be kept.": "This chat and its messages will be deleted. Other chats will be kept.",
-    "Chat could not be deleted. Your conversation has been kept.": "Chat could not be deleted. Your conversation has been kept."
+    "Chat could not be deleted. Your conversation has been kept.": "Chat could not be deleted. Your conversation has been kept.",
+    "Claude Code privacy": "Claude Code privacy",
+    "Strict": "Strict",
+    "Disable analytics, error reports, telemetry export and surveys.": "Disable analytics, error reports, telemetry export and surveys.",
+    "Strict also disables automatic updates. Update Claude Code manually.": "Strict also disables automatic updates. Update Claude Code manually.",
+    "Confirm the import in CC Switch and restart Claude Code. If your version ignores env, merge it into ~/.claude/settings.json on the machine running Claude Code.": "Confirm the import in CC Switch and restart Claude Code. If your version ignores env, merge it into ~/.claude/settings.json on the machine running Claude Code.",
+    "Copy privacy settings": "Copy privacy settings",
+    "Privacy settings copied": "Privacy settings copied",
+    "Download read-only settings check": "Download read-only settings check",
+    "Review the file and run it locally with Node.js 18+. Checks user settings and shell conflicts only. No uploads or traffic inspection.": "Review the file and run it locally with Node.js 18+. Checks user settings and shell conflicts only. No uploads or traffic inspection."
   }
 }

@@ -5345,6 +5345,15 @@
     "Delete chat": "Delete chat",
     "Delete this chat?": "Delete this chat?",
     "This chat and its messages will be deleted. Other chats will be kept.": "This chat and its messages will be deleted. Other chats will be kept.",
-    "Chat could not be deleted. Your conversation has been kept.": "Не удалось удалить чат. Ваша переписка сохранена."
+    "Chat could not be deleted. Your conversation has been kept.": "Не удалось удалить чат. Ваша переписка сохранена.",
+    "Claude Code privacy": "Конфиденциальность Claude Code",
+    "Strict": "Строгий",
+    "Disable analytics, error reports, telemetry export and surveys.": "Отключает аналитику, отчёты об ошибках, экспорт телеметрии и опросы.",
+    "Strict also disables automatic updates. Update Claude Code manually.": "Строгий режим отключает автообновление. Обновляйте Claude Code вручную.",
+    "Confirm the import in CC Switch and restart Claude Code. If your version ignores env, merge it into ~/.claude/settings.json on the machine running Claude Code.": "Подтвердите импорт в CC Switch и перезапустите Claude Code. Если env пропущен, добавьте его в ~/.claude/settings.json на машине с Claude Code.",
+    "Copy privacy settings": "Копировать настройки",
+    "Privacy settings copied": "Настройки скопированы",
+    "Download read-only settings check": "Скачать проверку без записи",
+    "Review the file and run it locally with Node.js 18+. Checks user settings and shell conflicts only. No uploads or traffic inspection.": "Проверьте файл и запустите локально в Node.js 18+. Только настройки и конфликты окружения. Без отправки данных и анализа трафика."
   }
 }
