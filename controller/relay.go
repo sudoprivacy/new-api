@@ -444,7 +444,7 @@ func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int, r
 		return false
 	}
 	// sudoapi: Retrying cannot repair a conflicting binding or admit a second writer.
-	if service.IsSessionBackendConflict(openaiErr) ||
+	if service.IsClaudePrivacyFailure(openaiErr) || service.IsSessionBackendConflict(openaiErr) ||
 		(openaiErr.StatusCode == http.StatusConflict && openaiErr.ToOpenAIError().Type == "conversation_in_progress") {
 		return false
 	}

@@ -25,7 +25,7 @@ func DecodeClaudeHTTPError(c *gin.Context, response *http.Response, statusMappin
 	apiError := relayErrorHandler(c.Request.Context(), response, false, types.RelayFormatClaude)
 	RecordClaudeAdmissionRefusal(c, response, apiError)
 	logClaudeSafeguardsNegotiation(c, response, apiError)
-	if isClaudeAutoModeTerminalError(apiError) {
+	if isClaudeAutoModeTerminalError(apiError) || IsClaudePrivacyFailure(apiError) {
 		return apiError
 	}
 	ResetStatusCode(apiError, statusMapping)
@@ -94,7 +94,7 @@ func ClaudeTerminalStreamError(c *gin.Context, apiError *types.NewAPIError) gin.
 }
 
 func claudeRetryGuidance(c *gin.Context, apiError *types.NewAPIError) (*uint64, *bool) {
-	if IsSessionBackendConflict(apiError) || isClaudeAutoModeTerminalError(apiError) {
+	if IsSessionBackendConflict(apiError) || isClaudeAutoModeTerminalError(apiError) || IsClaudePrivacyFailure(apiError) {
 		shouldRetry := false
 		return nil, &shouldRetry
 	}
@@ -121,4 +121,18 @@ func claudeRetryGuidance(c *gin.Context, apiError *types.NewAPIError) (*uint64, 
 func IsSessionBackendConflict(apiError *types.NewAPIError) bool {
 	return apiError != nil && apiError.StatusCode == http.StatusConflict &&
 		apiError.ToOpenAIError().Type == "session_backend_conflict"
+}
+
+// IsClaudePrivacyFailure keeps a refused payload on the original channel.
+// A different worker may enforce a different policy.
+func IsClaudePrivacyFailure(err *types.NewAPIError) bool {
+	if err == nil || (err.StatusCode != http.StatusUnprocessableEntity && err.StatusCode != http.StatusServiceUnavailable) {
+		return false
+	}
+	detail := err.ToOpenAIError()
+	expected := "privacy_rejected"
+	if err.StatusCode == http.StatusServiceUnavailable {
+		expected = "privacy_unavailable"
+	}
+	return detail.Type == expected || detail.Code == expected
 }
