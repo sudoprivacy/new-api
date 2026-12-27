@@ -5345,6 +5345,15 @@
     "Delete chat": "刪除會話",
     "Delete this chat?": "刪除此會話？",
     "This chat and its messages will be deleted. Other chats will be kept.": "將刪除此會話及其中的訊息，其他會話會保留。",
-    "Chat could not be deleted. Your conversation has been kept.": "無法刪除會話，目前對話已保留。"
+    "Chat could not be deleted. Your conversation has been kept.": "無法刪除會話，目前對話已保留。",
+    "Claude Code privacy": "Claude Code 隱私",
+    "Strict": "嚴格",
+    "Disable analytics, error reports, telemetry export and surveys.": "關閉使用分析、錯誤報告、遙測匯出和問卷。",
+    "Strict also disables automatic updates. Update Claude Code manually.": "嚴格模式也會關閉自動更新，請手動更新 Claude Code。",
+    "Confirm the import in CC Switch and restart Claude Code. If your version ignores env, merge it into ~/.claude/settings.json on the machine running Claude Code.": "在 CC Switch 確認匯入後重啟 Claude Code。若版本忽略 env，請在執行端將它合併至 ~/.claude/settings.json。",
+    "Copy privacy settings": "複製隱私設定",
+    "Privacy settings copied": "已複製隱私設定",
+    "Download read-only settings check": "下載唯讀自檢指令碼",
+    "Review the file and run it locally with Node.js 18+. Checks user settings and shell conflicts only. No uploads or traffic inspection.": "檢閱後用 Node.js 18+ 在本機執行。僅檢查使用者設定和環境變數衝突，不上傳或檢查流量。"
   }
 }

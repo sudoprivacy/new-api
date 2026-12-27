@@ -5345,6 +5345,15 @@
     "Delete chat": "Delete chat",
     "Delete this chat?": "Delete this chat?",
     "This chat and its messages will be deleted. Other chats will be kept.": "This chat and its messages will be deleted. Other chats will be kept.",
-    "Chat could not be deleted. Your conversation has been kept.": "Không thể xóa cuộc trò chuyện. Nội dung đã được giữ lại."
+    "Chat could not be deleted. Your conversation has been kept.": "Không thể xóa cuộc trò chuyện. Nội dung đã được giữ lại.",
+    "Claude Code privacy": "Quyền riêng tư của Claude Code",
+    "Strict": "Nghiêm ngặt",
+    "Disable analytics, error reports, telemetry export and surveys.": "Tắt phân tích, báo cáo lỗi, xuất dữ liệu đo từ xa và khảo sát.",
+    "Strict also disables automatic updates. Update Claude Code manually.": "Chế độ nghiêm ngặt cũng tắt tự động cập nhật. Hãy cập nhật Claude Code thủ công.",
+    "Confirm the import in CC Switch and restart Claude Code. If your version ignores env, merge it into ~/.claude/settings.json on the machine running Claude Code.": "Xác nhận nhập trong CC Switch và khởi động lại Claude Code. Nếu env bị bỏ qua, hãy gộp vào ~/.claude/settings.json trên máy chạy Claude Code.",
+    "Copy privacy settings": "Sao chép cài đặt",
+    "Privacy settings copied": "Đã sao chép cài đặt",
+    "Download read-only settings check": "Tải tập lệnh kiểm tra chỉ đọc",
+    "Review the file and run it locally with Node.js 18+. Checks user settings and shell conflicts only. No uploads or traffic inspection.": "Xem tệp rồi chạy cục bộ với Node.js 18+. Chỉ kiểm tra cài đặt và xung đột biến môi trường. Không tải dữ liệu lên hay kiểm tra lưu lượng."
   }
 }

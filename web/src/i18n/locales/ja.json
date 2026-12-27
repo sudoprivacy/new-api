@@ -5345,6 +5345,15 @@
     "Delete chat": "Delete chat",
     "Delete this chat?": "Delete this chat?",
     "This chat and its messages will be deleted. Other chats will be kept.": "This chat and its messages will be deleted. Other chats will be kept.",
-    "Chat could not be deleted. Your conversation has been kept.": "チャットを削除できませんでした。会話は保持されています。"
+    "Chat could not be deleted. Your conversation has been kept.": "チャットを削除できませんでした。会話は保持されています。",
+    "Claude Code privacy": "Claude Code のプライバシー",
+    "Strict": "厳格",
+    "Disable analytics, error reports, telemetry export and surveys.": "分析、エラー報告、テレメトリのエクスポート、アンケートを無効にします。",
+    "Strict also disables automatic updates. Update Claude Code manually.": "厳格モードでは自動更新も無効になります。Claude Code を手動で更新してください。",
+    "Confirm the import in CC Switch and restart Claude Code. If your version ignores env, merge it into ~/.claude/settings.json on the machine running Claude Code.": "CC Switch でインポートを確認し Claude Code を再起動してください。env が無視された場合は実行端末の ~/.claude/settings.json に統合してください。",
+    "Copy privacy settings": "設定をコピー",
+    "Privacy settings copied": "設定をコピーしました",
+    "Download read-only settings check": "読み取り専用の確認ツールをダウンロード",
+    "Review the file and run it locally with Node.js 18+. Checks user settings and shell conflicts only. No uploads or traffic inspection.": "内容を確認し Node.js 18+ でローカル実行。設定と環境変数の競合のみを調べ、通信の検査やアップロードは行いません。"
   }
 }
