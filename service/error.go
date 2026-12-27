@@ -126,6 +126,13 @@ func relayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		return types.WithClaudeError(types.ClaudeError{Type: claudeExpiredHopKey, Message: errResponse.Message}, resp.StatusCode)
 	}
 
+	// sudoapi: Preserve the native Claude Auto mode retirement signal.
+	if format == types.RelayFormatClaude && string(errResponse.Type) == `"error"` {
+		if retired := decodeClaudeAutoModeRetiredError(resp.StatusCode, errResponse.Error); retired != nil {
+			return retired
+		}
+	}
+
 	if common.GetJsonType(errResponse.Error) == "object" {
 		// General format error (OpenAI, Anthropic, Gemini, etc.)
 		oaiError := errResponse.TryToOpenAIError()

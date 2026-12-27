@@ -176,3 +176,62 @@ func TestClaudeBindingConflictDoesNotAskClientToRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeAutoModeRetiredErrorSurvivesGateway(t *testing.T) {
+	const retired = "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Upstream fallback is unavailable.\",\"details\":{\"error_code\":\"auto_mode_gateway_check_retired\",\"organization\":\"private-fixture\"}}}"
+	for _, test := range []struct {
+		name             string
+		body             string
+		statusMapping    string
+		committed        bool
+		wantRetiredError bool
+	}{
+		{name: "Claude JSON keeps the retired signal", body: retired, wantRetiredError: true},
+		{name: "an already committed stream keeps the retired signal", body: retired, committed: true, wantRetiredError: true},
+		{name: "a status override cannot turn retirement into a transient error", body: retired, statusMapping: `{"400":"502"}`, wantRetiredError: true},
+		{name: "an SDK capability refusal stays distinct", body: `{"type":"error","error":{"type":"backend_unsupported_request","message":"auto mode fallback_check is unavailable on the Agent SDK backend"}}`},
+		{name: "an unrelated detail stays private", body: strings.Replace(retired, "auto_mode_gateway_check_retired", "other_fixture_code", 1)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			out := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(out)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			if test.committed {
+				helper.SetEventStreamHeaders(c)
+				c.SSEvent("ping", gin.H{"type": "ping"})
+			}
+			failure := service.DecodeClaudeHTTPError(c, &http.Response{
+				StatusCode: http.StatusBadRequest,
+				Header:     http.Header{"X-Should-Retry": {"true"}, "Retry-After": {"17"}},
+				Body:       io.NopCloser(strings.NewReader(test.body)),
+			}, test.statusMapping)
+			if test.wantRetiredError {
+				require.False(t, shouldRetry(c, failure, 3, true))
+			}
+			writeRelayError(c, types.RelayFormatClaude, failure)
+
+			response := out.Body.String()
+			require.NotContains(t, response, "private-fixture")
+			require.NotContains(t, response, "other_fixture_code")
+			require.Equal(t, http.StatusBadRequest, failure.StatusCode)
+			if !test.wantRetiredError {
+				require.Equal(t, http.StatusBadRequest, out.Code)
+				require.NotContains(t, response, "auto_mode_gateway_check_retired")
+				require.Equal(t, "true", out.Header().Get("X-Should-Retry"))
+				return
+			}
+			require.Contains(t, response, "auto_mode_gateway_check_retired")
+			require.Equal(t, "invalid_request_error", failure.ToClaudeError().Type)
+			if test.committed {
+				require.Equal(t, http.StatusOK, out.Code)
+				require.Contains(t, response, `"code":400`)
+				require.Contains(t, response, `"should_retry":false`)
+				require.NotContains(t, response, "retry_after")
+			} else {
+				require.Equal(t, http.StatusBadRequest, out.Code)
+				require.Equal(t, "false", out.Header().Get("X-Should-Retry"))
+				require.Empty(t, out.Header().Get("Retry-After"))
+			}
+		})
+	}
+}
