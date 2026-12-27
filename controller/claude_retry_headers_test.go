@@ -177,18 +177,21 @@ func TestClaudeBindingConflictDoesNotAskClientToRetry(t *testing.T) {
 	}
 }
 
-func TestClaudeAutoModeRetiredErrorSurvivesGateway(t *testing.T) {
+func TestClaudeAutoModeTerminalErrorSurvivesGateway(t *testing.T) {
 	const retired = "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Upstream fallback is unavailable.\",\"details\":{\"error_code\":\"auto_mode_gateway_check_retired\",\"organization\":\"private-fixture\"}}}"
+	const managed = `{"type":"error","error":{"type":"backend_unsupported_request","message":"This SDK route cannot perform standalone Auto Mode checks (auto_mode_gateway_check_retired)."}}`
 	for _, test := range []struct {
 		name             string
 		body             string
 		statusMapping    string
 		committed        bool
-		wantRetiredError bool
+		wantTerminalType string
 	}{
-		{name: "Claude JSON keeps the retired signal", body: retired, wantRetiredError: true},
-		{name: "an already committed stream keeps the retired signal", body: retired, committed: true, wantRetiredError: true},
-		{name: "a status override cannot turn retirement into a transient error", body: retired, statusMapping: `{"400":"502"}`, wantRetiredError: true},
+		{name: "Claude JSON keeps the retired signal", body: retired, wantTerminalType: "invalid_request_error"},
+		{name: "an already committed stream keeps the retired signal", body: retired, committed: true, wantTerminalType: "invalid_request_error"},
+		{name: "a status override cannot turn retirement into a transient error", body: retired, statusMapping: `{"400":"502"}`, wantTerminalType: "invalid_request_error"},
+		{name: "managed SDK cannot run a standalone check", body: managed, statusMapping: `{"400":"502"}`, wantTerminalType: "backend_unsupported_request"},
+		{name: "managed SDK status survives a committed stream", body: managed, committed: true, wantTerminalType: "backend_unsupported_request"},
 		{name: "an SDK capability refusal stays distinct", body: `{"type":"error","error":{"type":"backend_unsupported_request","message":"auto mode fallback_check is unavailable on the Agent SDK backend"}}`},
 		{name: "an unrelated detail stays private", body: strings.Replace(retired, "auto_mode_gateway_check_retired", "other_fixture_code", 1)},
 	} {
@@ -205,7 +208,7 @@ func TestClaudeAutoModeRetiredErrorSurvivesGateway(t *testing.T) {
 				Header:     http.Header{"X-Should-Retry": {"true"}, "Retry-After": {"17"}},
 				Body:       io.NopCloser(strings.NewReader(test.body)),
 			}, test.statusMapping)
-			if test.wantRetiredError {
+			if test.wantTerminalType != "" {
 				require.False(t, shouldRetry(c, failure, 3, true))
 			}
 			writeRelayError(c, types.RelayFormatClaude, failure)
@@ -214,14 +217,18 @@ func TestClaudeAutoModeRetiredErrorSurvivesGateway(t *testing.T) {
 			require.NotContains(t, response, "private-fixture")
 			require.NotContains(t, response, "other_fixture_code")
 			require.Equal(t, http.StatusBadRequest, failure.StatusCode)
-			if !test.wantRetiredError {
+			if test.wantTerminalType == "" {
 				require.Equal(t, http.StatusBadRequest, out.Code)
 				require.NotContains(t, response, "auto_mode_gateway_check_retired")
 				require.Equal(t, "true", out.Header().Get("X-Should-Retry"))
 				return
 			}
 			require.Contains(t, response, "auto_mode_gateway_check_retired")
-			require.Equal(t, "invalid_request_error", failure.ToClaudeError().Type)
+			require.Equal(t, test.wantTerminalType, failure.ToClaudeError().Type)
+			if test.wantTerminalType == "backend_unsupported_request" {
+				require.Contains(t, response, "This SDK route cannot perform standalone Auto Mode checks")
+				require.NotContains(t, response, "Claude has retired")
+			}
 			if test.committed {
 				require.Equal(t, http.StatusOK, out.Code)
 				require.Contains(t, response, `"code":400`)

@@ -126,10 +126,10 @@ func relayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		return types.WithClaudeError(types.ClaudeError{Type: claudeExpiredHopKey, Message: errResponse.Message}, resp.StatusCode)
 	}
 
-	// sudoapi: Preserve the native Claude Auto mode retirement signal.
+	// sudoapi: Preserve terminal standalone Claude Auto Mode check errors.
 	if format == types.RelayFormatClaude && string(errResponse.Type) == `"error"` {
-		if retired := decodeClaudeAutoModeRetiredError(resp.StatusCode, errResponse.Error); retired != nil {
-			return retired
+		if terminal := decodeClaudeAutoModeTerminalError(resp.StatusCode, errResponse.Error); terminal != nil {
+			return terminal
 		}
 	}
 

@@ -16,25 +16,45 @@ import (
 const claudeSafeguardsBeta = "dangerous-tool-use-2026-09-03"
 const claudeAutoModeRetiredCode = "auto_mode_gateway_check_retired"
 const claudeAutoModeRetiredMessage = "Claude has retired this Auto mode fallback check (" + claudeAutoModeRetiredCode + ")."
+const claudeSDKAutoModeUnavailable = "This SDK route cannot perform standalone Auto Mode checks (" + claudeAutoModeRetiredCode + ")."
 
-func decodeClaudeAutoModeRetiredError(status int, body []byte) *types.NewAPIError {
-	if status != http.StatusBadRequest ||
-		gjson.GetBytes(body, "type").String() != "invalid_request_error" ||
-		gjson.GetBytes(body, "details.error_code").String() != claudeAutoModeRetiredCode {
+func decodeClaudeAutoModeTerminalError(status int, body []byte) *types.NewAPIError {
+	if status != http.StatusBadRequest {
 		return nil
 	}
-	// Claude Code also recognizes the documented identifier in the message.
-	// This keeps the classifier signal within the existing public error schema.
-	return types.WithClaudeError(types.ClaudeError{
-		Type: "invalid_request_error", Message: claudeAutoModeRetiredMessage,
-	}, status, types.ErrOptionWithSkipRetry())
+	kind := gjson.GetBytes(body, "type").String()
+	// Claude Code recognizes the documented identifier in the message. The
+	// SDK's own capability refusal keeps a distinct type and explanation.
+	var message string
+	switch kind {
+	case "invalid_request_error":
+		if gjson.GetBytes(body, "details.error_code").String() != claudeAutoModeRetiredCode {
+			return nil
+		}
+		message = claudeAutoModeRetiredMessage
+	case "backend_unsupported_request":
+		if gjson.GetBytes(body, "message").String() != claudeSDKAutoModeUnavailable {
+			return nil
+		}
+		message = claudeSDKAutoModeUnavailable
+	default:
+		return nil
+	}
+	return types.WithClaudeError(types.ClaudeError{Type: kind, Message: message}, status, types.ErrOptionWithSkipRetry())
 }
 
-func isClaudeAutoModeRetiredError(err *types.NewAPIError) bool {
-	return err != nil && err.StatusCode == http.StatusBadRequest &&
-		err.GetErrorType() == types.ErrorTypeClaudeError &&
-		err.GetErrorCode() == "invalid_request_error" &&
-		strings.HasPrefix(err.Error(), claudeAutoModeRetiredMessage)
+func isClaudeAutoModeTerminalError(err *types.NewAPIError) bool {
+	if err == nil || err.StatusCode != http.StatusBadRequest || err.GetErrorType() != types.ErrorTypeClaudeError {
+		return false
+	}
+	switch err.GetErrorCode() {
+	case "invalid_request_error":
+		return strings.HasPrefix(err.Error(), claudeAutoModeRetiredMessage)
+	case "backend_unsupported_request":
+		return strings.HasPrefix(err.Error(), claudeSDKAutoModeUnavailable)
+	default:
+		return false
+	}
 }
 
 func logClaudeSafeguardsNegotiation(c *gin.Context, response *http.Response, apiError *types.NewAPIError) {
