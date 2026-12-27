@@ -18,6 +18,40 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestClaudePrivacyFailureStopsChannelRetryAndPreservesStatus(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		kind   string
+		body   string
+	}{
+		{422, "privacy_rejected", `{"type":"error","error":{"type":"privacy_rejected","message":"refused"}}`},
+		{503, "privacy_unavailable", `{"type":"error","error":{"type":"privacy_unavailable","message":"offline"}}`},
+		{422, "privacy_rejected", `{"error":{"type":"invalid_request_error","code":"privacy_rejected","message":"refused"}}`},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			out := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(out)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			failure := service.DecodeClaudeHTTPError(c, &http.Response{
+				StatusCode: tc.status,
+				Header:     http.Header{"X-Should-Retry": {"true"}, "Retry-After": {"17"}},
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+			}, `{"422":"500","503":"500"}`)
+			require.Equal(t, tc.status, failure.StatusCode)
+			require.False(t, shouldRetry(c, failure, 3, false))
+			require.False(t, shouldRetry(c, failure, 3, true))
+			service.WriteClaudeRetryHeaders(c, failure)
+			require.Equal(t, "false", out.Header().Get("X-Should-Retry"))
+			require.Empty(t, out.Header().Get("Retry-After"))
+			terminal := service.ClaudeTerminalStreamError(c, failure)
+			require.Equal(t, false, terminal["should_retry"])
+			require.NotContains(t, terminal, "retry_after")
+		})
+	}
+	other := types.WithClaudeError(types.ClaudeError{Type: "upstream_overloaded", Message: "privacy_unavailable"}, 503)
+	require.False(t, service.IsClaudePrivacyFailure(other))
+}
+
 func TestClaudeTerminalErrorPreservesSelectedRetryGuidance(t *testing.T) {
 	const expiredRetryDate = "Sun, 06 Nov 1994 08:49:37 GMT"
 	retryAt := time.Now().UTC().Truncate(time.Second).Add(time.Minute)
