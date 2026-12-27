@@ -25,7 +25,7 @@ func DecodeClaudeHTTPError(c *gin.Context, response *http.Response, statusMappin
 	apiError := relayErrorHandler(c.Request.Context(), response, false, types.RelayFormatClaude)
 	RecordClaudeAdmissionRefusal(c, response, apiError)
 	logClaudeSafeguardsNegotiation(c, response, apiError)
-	if isClaudeAutoModeRetiredError(apiError) {
+	if isClaudeAutoModeTerminalError(apiError) {
 		return apiError
 	}
 	ResetStatusCode(apiError, statusMapping)
@@ -94,7 +94,7 @@ func ClaudeTerminalStreamError(c *gin.Context, apiError *types.NewAPIError) gin.
 }
 
 func claudeRetryGuidance(c *gin.Context, apiError *types.NewAPIError) (*uint64, *bool) {
-	if IsSessionBackendConflict(apiError) || isClaudeAutoModeRetiredError(apiError) {
+	if IsSessionBackendConflict(apiError) || isClaudeAutoModeTerminalError(apiError) {
 		shouldRetry := false
 		return nil, &shouldRetry
 	}
