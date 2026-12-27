@@ -18,6 +18,8 @@ func TestClaudeStreamSessionErrorWithoutNumericStatus(t *testing.T) {
 		{"unknown_session", http.StatusConflict},
 		{"conversation_in_progress", http.StatusConflict},
 		{"session_backend_conflict", http.StatusConflict},
+		{"privacy_rejected", http.StatusUnprocessableEntity},
+		{"privacy_unavailable", http.StatusServiceUnavailable},
 		{"unexpected_error", http.StatusInternalServerError},
 	}
 	for _, tc := range cases {

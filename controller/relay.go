@@ -443,8 +443,9 @@ func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int, r
 	if service.ShouldSkipRetryAfterChannelAffinityFailure(c) {
 		return false
 	}
-	// sudoapi: Retrying cannot repair a conflicting binding or admit a second writer.
+	// sudoapi: Preserve terminal conversation and privacy policy decisions.
 	if service.IsSessionBackendConflict(openaiErr) ||
+		service.IsClaudePrivacyPolicyError(openaiErr) ||
 		(openaiErr.StatusCode == http.StatusConflict && openaiErr.ToOpenAIError().Type == "conversation_in_progress") {
 		return false
 	}

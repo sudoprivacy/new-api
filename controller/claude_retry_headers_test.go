@@ -177,6 +177,55 @@ func TestClaudeBindingConflictDoesNotAskClientToRetry(t *testing.T) {
 	}
 }
 
+func TestClaudePrivacyRejectionIsTerminalBeforeAndAfterKeepalive(t *testing.T) {
+	for _, tc := range []struct {
+		kind   string
+		status int
+	}{
+		{"privacy_rejected", http.StatusUnprocessableEntity},
+		{"privacy_unavailable", http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			for _, committed := range []bool{false, true} {
+				out := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(out)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+				if committed {
+					helper.SetEventStreamHeaders(c)
+					c.SSEvent("ping", gin.H{"type": "ping"})
+					c.Writer.WriteHeaderNow()
+				}
+				failure := service.DecodeClaudeHTTPError(c, &http.Response{
+					StatusCode: tc.status,
+					Header:     http.Header{"X-Should-Retry": {"true"}, "Retry-After": {"17"}},
+					Body:       io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"` + tc.kind + `","message":"fixture failure"}}`)),
+				}, `{"422":"502","503":"502"}`)
+				require.Equal(t, tc.status, failure.StatusCode)
+				require.False(t, shouldRetry(c, failure, 3, true))
+				writeRelayError(c, types.RelayFormatClaude, failure)
+				require.Contains(t, out.Body.String(), tc.kind)
+				if committed {
+					require.Contains(t, out.Body.String(), `"should_retry":false`)
+					require.NotContains(t, out.Body.String(), "retry_after")
+				} else {
+					require.Equal(t, tc.status, out.Code)
+					require.Equal(t, "false", out.Header().Get("X-Should-Retry"))
+					require.Empty(t, out.Header().Get("Retry-After"))
+				}
+			}
+		})
+	}
+	t.Run("ordinary capacity failures can still retry", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		failure := service.DecodeClaudeHTTPError(c, &http.Response{
+			StatusCode: http.StatusServiceUnavailable,
+			Body:       io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"no_available_accounts","message":"fixture failure"}}`)),
+		}, "")
+		require.True(t, shouldRetry(c, failure, 3, true))
+	})
+}
+
 func TestClaudeAutoModeTerminalErrorSurvivesGateway(t *testing.T) {
 	const retired = "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Upstream fallback is unavailable.\",\"details\":{\"error_code\":\"auto_mode_gateway_check_retired\",\"organization\":\"private-fixture\"}}}"
 	const managed = `{"type":"error","error":{"type":"backend_unsupported_request","message":"This SDK route cannot perform standalone Auto Mode checks (auto_mode_gateway_check_retired)."}}`
