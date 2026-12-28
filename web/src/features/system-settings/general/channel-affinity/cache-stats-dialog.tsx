@@ -97,11 +97,13 @@ export function CacheStatsDialog(props: Props) {
       })
     if (props.target?.key_hint)
       data.push({ key: t('Key Summary'), value: props.target.key_hint })
-    if (s.key_fp || props.target?.key_fp)
+    const fingerprint = String(s.key_fp || props.target?.key_fp || '')
+    if (fingerprint && !fingerprint.startsWith('req-')) {
       data.push({
         key: t('Key Fingerprint'),
-        value: (s.key_fp || props.target?.key_fp || '') as string,
+        value: fingerprint,
       })
+    }
     if (Number(s.window_seconds || 0) > 0)
       data.push({ key: t('TTL (seconds)'), value: s.window_seconds as number })
     if (total > 0)

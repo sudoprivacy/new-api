@@ -144,7 +144,7 @@ func GetChannelAffinityCacheStats() ChannelAffinityCacheStats {
 
 	keys, err := cache.Keys()
 	if err != nil {
-		common.SysError(fmt.Sprintf("channel affinity cache list keys failed: err=%v", err))
+		common.SysError(affinityCacheFailure("list keys", err))
 		keys = nil
 	}
 	total := len(keys)
@@ -200,12 +200,12 @@ func ClearChannelAffinityCacheAll() int {
 	cache := getChannelAffinityCache()
 	keys, err := cache.Keys()
 	if err != nil {
-		common.SysError(fmt.Sprintf("channel affinity cache list keys failed: err=%v", err))
+		common.SysError(affinityCacheFailure("list keys", err))
 		keys = nil
 	}
 	if len(keys) > 0 {
 		if _, err := cache.DeleteMany(keys); err != nil {
-			common.SysError(fmt.Sprintf("channel affinity cache delete many failed: err=%v", err))
+			common.SysError(affinityCacheFailure("delete many", err))
 		}
 	}
 	return len(keys)
@@ -613,7 +613,7 @@ func GetPreferredChannelByAffinity(c *gin.Context, modelName string, usingGroup 
 		cache := getChannelAffinityCache()
 		channelID, found, err := cache.Get(cacheKeySuffix)
 		if err != nil {
-			common.SysError(fmt.Sprintf("channel affinity cache get failed: key=%s, err=%v", cacheKeyFull, err))
+			common.SysError(affinityCacheFailure("get", err))
 			return 0, false
 		}
 		if found {
@@ -654,7 +654,7 @@ func ClearCurrentChannelAffinityCache(c *gin.Context) bool {
 	cache := getChannelAffinityCache()
 	deleted, err := cache.DeleteMany([]string{cacheKey})
 	if err != nil {
-		common.SysError(fmt.Sprintf("channel affinity cache delete current failed: err=%v", err))
+		common.SysError(affinityCacheFailure("delete current", err))
 		return false
 	}
 	c.Set(ginKeyChannelAffinitySkipRetry, false)
@@ -708,7 +708,9 @@ func AppendChannelAffinityAdminInfo(c *gin.Context, adminInfo map[string]interfa
 	if !ok || anyInfo == nil {
 		return
 	}
-	adminInfo["channel_affinity"] = anyInfo
+	if info, ok := anyInfo.(map[string]any); ok {
+		adminInfo["channel_affinity"] = affinityAdminFields(c, info)
+	}
 }
 
 func RecordChannelAffinity(c *gin.Context, channelID int) {
@@ -736,7 +738,7 @@ func RecordChannelAffinity(c *gin.Context, channelID int) {
 	}
 	cache := getChannelAffinityCache()
 	if err := cache.SetWithTTL(cacheKey, channelID, time.Duration(ttlSeconds)*time.Second); err != nil {
-		common.SysError(fmt.Sprintf("channel affinity cache set failed: key=%s, err=%v", cacheKey, err))
+		common.SysError(affinityCacheFailure("set", err))
 	}
 }
 
@@ -793,7 +795,7 @@ func GetChannelAffinityUsageCacheStats(ruleName, usingGroup, keyFp string) Chann
 	usingGroup = strings.TrimSpace(usingGroup)
 	keyFp = strings.TrimSpace(keyFp)
 
-	entryKey := channelAffinityUsageCacheEntryKey(ruleName, usingGroup, keyFp)
+	entryKey := affinityStatsLookupKey(ruleName, usingGroup, keyFp)
 	if entryKey == "" {
 		return ChannelAffinityUsageCacheStats{
 			RuleName:       ruleName,
