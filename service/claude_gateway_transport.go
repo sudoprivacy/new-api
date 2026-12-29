@@ -1,4 +1,4 @@
-// sudoapi: Keep non-streaming Claude gateway responses alive.
+// sudoapi: Keep the Claude gateway hop alive until the first application write.
 
 package service
 
@@ -18,9 +18,13 @@ import (
 	"golang.org/x/net/http/httpguts"
 )
 
+type ClaudeGatewayOffer string
+
 const (
-	gatewayProgressHeader = "X-Sudoapi-Response-Transport"
-	gatewayProgressType   = "application/x-sudoapi-buffered-response"
+	bufferedProgress      ClaudeGatewayOffer = "buffered-v1"
+	streamProgress        ClaudeGatewayOffer = "sse-v1"
+	gatewayProgressHeader                    = "X-Sudoapi-Response-Transport"
+	gatewayProgressType                      = "application/x-sudoapi-buffered-response"
 )
 
 var claudeProgressChannels map[int]bool
@@ -37,24 +41,29 @@ func InitClaudeGatewayTransport() error {
 
 // OfferClaudeGatewayProgress runs after request passthrough and channel overrides.
 // A caller cannot opt unrelated destinations into this hop-local protocol.
-func OfferClaudeGatewayProgress(req *http.Request, channelID, channelType int, buffered bool) bool {
+func OfferClaudeGatewayProgress(req *http.Request, channelID, channelType int, messages, stream bool) ClaudeGatewayOffer {
 	for k := range req.Header {
 		if strings.EqualFold(k, gatewayProgressHeader) {
 			delete(req.Header, k)
 		}
 	}
-	if !buffered || !claudeProgressChannels[channelID] ||
+	if !messages || !claudeProgressChannels[channelID] ||
 		(channelType != constant.ChannelTypeClaudeSDK && channelType != constant.ChannelTypeAnthropic) ||
 		req.Method != http.MethodPost || req.URL.Scheme != "https" || !strings.HasSuffix(req.URL.Path, "/v1/messages") {
-		return false
+		return ""
 	}
-	req.Header.Set(gatewayProgressHeader, "buffered-v1")
-	return true
+	offer := bufferedProgress
+	if stream {
+		offer = streamProgress
+	}
+	req.Header.Set(gatewayProgressHeader, string(offer))
+	return offer
 }
 
 type claudeGatewayBody struct {
 	*bufio.Reader
 	io.Closer
+	offer ClaudeGatewayOffer
 }
 
 // ClaudeGatewayCompleted reports whether the gateway committed a final
@@ -63,14 +72,16 @@ func ClaudeGatewayCompleted(resp *http.Response) bool {
 	if resp == nil || resp.StatusCode != http.StatusOK {
 		return false
 	}
-	_, framed := resp.Body.(*claudeGatewayBody)
-	return framed
+	// A streaming 200 can be just an SSE ping before admission. The stream
+	// parser owns its retry decision until an actual message has started.
+	body, framed := resp.Body.(*claudeGatewayBody)
+	return framed && body.offer == bufferedProgress
 }
 
 // ReadClaudeGatewayResponse restores status and end-to-end headers before
 // channel billing, retry classification and Messages decoding see the reply.
 // Ordinary replies (including from an older gateway) pass through unchanged.
-func ReadClaudeGatewayResponse(resp *http.Response, offered bool) error {
+func ReadClaudeGatewayResponse(resp *http.Response, offered ClaudeGatewayOffer) error {
 	if !strings.EqualFold(strings.TrimSpace(strings.SplitN(resp.Header.Get("Content-Type"), ";", 2)[0]), gatewayProgressType) {
 		return nil
 	}
@@ -78,7 +89,7 @@ func ReadClaudeGatewayResponse(resp *http.Response, offered bool) error {
 		_ = resp.Body.Close()
 		return types.NewErrorWithStatusCode(errors.New("incomplete Claude gateway response"), types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 	}
-	if !offered || resp.StatusCode != http.StatusOK || len(resp.Header.Values("Content-Type")) != 1 {
+	if (offered != bufferedProgress && offered != streamProgress) || resp.StatusCode != http.StatusOK || len(resp.Header.Values("Content-Type")) != 1 {
 		return fail()
 	}
 	reader := bufio.NewReaderSize(resp.Body, 16*1024)
@@ -111,14 +122,18 @@ func ReadClaudeGatewayResponse(resp *http.Response, offered bool) error {
 				return fail()
 			}
 		}
-		if !strings.EqualFold(strings.TrimSpace(strings.SplitN(frame.Headers.Get("Content-Type"), ";", 2)[0]), "application/json") {
+		want := "application/json"
+		if offered == streamProgress && frame.Status == http.StatusOK {
+			want = "text/event-stream"
+		}
+		if !strings.EqualFold(strings.TrimSpace(strings.SplitN(frame.Headers.Get("Content-Type"), ";", 2)[0]), want) {
 			return fail()
 		}
 		resp.StatusCode = frame.Status
 		resp.Status = strconv.Itoa(frame.Status) + " " + http.StatusText(frame.Status)
 		resp.Header = frame.Headers
 		resp.ContentLength = -1
-		resp.Body = &claudeGatewayBody{reader, resp.Body}
+		resp.Body = &claudeGatewayBody{reader, resp.Body, offered}
 		return nil
 	}
 	return fail()
