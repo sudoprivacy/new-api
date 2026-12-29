@@ -227,8 +227,13 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		}
 	}
 
+	// sudoapi: A buffered success is final even if its body is interrupted.
+	completed := service.ClaudeGatewayCompleted(httpResp)
 	usage, newAPIError := adaptor.DoResponse(c, httpResp, info)
 	if newAPIError != nil {
+		if completed {
+			types.ErrOptionWithSkipRetry()(newAPIError)
+		}
 		service.PostInterruptedTextQuota(c, info, usage)
 		// reset status code 重置状态码
 		service.ResetStatusCode(newAPIError, statusCodeMappingStr)

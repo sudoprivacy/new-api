@@ -553,6 +553,7 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		}
 	}
 
+	progress := service.OfferClaudeGatewayProgress(req, info.GetChannelID(), info.GetChannelType(), claudeRequest != nil && !info.IsStream && !claudeRequest.IsStream(c.Request))
 	resp, err := relayClient.Do(req)
 	if err != nil {
 		// sudoapi: Cancel synchronous upstream requests with their caller.
@@ -577,6 +578,12 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		))
 	}
 
+	if err := service.ReadClaudeGatewayResponse(resp, progress); err != nil {
+		if canceled := c.Request.Context().Err(); canceled != nil {
+			return nil, canceled
+		}
+		return nil, err
+	}
 	service.CaptureChannelBillingID(c, info.GetChannelID(), resp.Header)
 
 	_ = req.Body.Close()
