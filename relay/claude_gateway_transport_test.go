@@ -1,4 +1,4 @@
-// sudoapi: Keep non-streaming Claude gateway responses alive.
+// sudoapi: Keep the Claude gateway hop alive until the first application write.
 
 package relay
 
@@ -26,12 +26,17 @@ func TestClaudeGatewayProgressInterrupted(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, service.InitClaudeGatewayTransport()) })
 	t.Setenv("SUDOAPI_BUFFERED_MESSAGES_CHANNELS", "17")
 	require.NoError(t, service.InitClaudeGatewayTransport())
-	for _, cancelWait := range []bool{false, true} {
-		name := "missing body after success"
-		if cancelWait {
-			name = "caller disconnect during progress"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, version      string
+		stream, cancelWait bool
+	}{
+		{"missing body after success", "buffered-v1", false, false},
+		{"caller disconnect during progress", "buffered-v1", false, true},
+		{"streaming caller disconnect", "sse-v1", true, true},
+		{"streaming admission refusal", "sse-v1", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cancelWait := tc.cancelWait
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
 			offered := make(chan string, 1)
@@ -48,6 +53,10 @@ func TestClaudeGatewayProgressInterrupted(t *testing.T) {
 					}
 					return
 				}
+				if tc.stream {
+					_, _ = io.WriteString(w, `{"type":"response","status":429,"headers":{"Content-Type":["application/json"],"Retry-After":["22"]}}`+"\n"+`{"type":"error","error":{"type":"rate_limit_error","message":"busy"}}`)
+					return
+				}
 				_, _ = io.WriteString(w, `{"type":"response","status":200,"headers":{"Content-Type":["application/json"]}}`+"\n"+`{"type":`)
 			}))
 			defer origin.Close()
@@ -56,7 +65,11 @@ func TestClaudeGatewayProgressInterrupted(t *testing.T) {
 			client.Transport = origin.Client().Transport
 			defer func() { client.Transport = before }()
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
-			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"claude-sonnet-5-5","max_tokens":30,"messages":[{"role":"user","content":"fixture"}]}`)).WithContext(ctx)
+			flag := "false"
+			if tc.stream {
+				flag = "true"
+			}
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"stream":`+flag+`,"model":"claude-sonnet-5-5","max_tokens":30,"messages":[{"role":"user","content":"fixture"}]}`)).WithContext(ctx)
 			var request dto.ClaudeRequest
 			require.NoError(t, common.DecodeJson(c.Request.Body, &request))
 			common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAnthropic)
@@ -68,7 +81,7 @@ func TestClaudeGatewayProgressInterrupted(t *testing.T) {
 			go func() { finished <- ClaudeHelper(c, info) }()
 			select {
 			case header := <-offered:
-				require.Equal(t, "buffered-v1", header)
+				require.Equal(t, tc.version, header)
 			case <-ctx.Done():
 				t.Fatal("request did not reach the enrolled channel")
 			}
@@ -78,6 +91,10 @@ func TestClaudeGatewayProgressInterrupted(t *testing.T) {
 			select {
 			case err := <-finished:
 				require.NotNil(t, err)
+				if tc.stream && !cancelWait {
+					require.Equal(t, http.StatusTooManyRequests, err.StatusCode)
+					return
+				}
 				require.True(t, types.IsSkipRetryError(err))
 				if cancelWait {
 					require.Equal(t, 499, err.StatusCode)

@@ -553,7 +553,9 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		}
 	}
 
-	progress := service.OfferClaudeGatewayProgress(req, info.GetChannelID(), info.GetChannelType(), claudeRequest != nil && !info.IsStream && !claudeRequest.IsStream(c.Request))
+	// sudoapi: Negotiate only the first-write wait, and only for a known response mode.
+	messages := claudeRequest != nil && info.IsStream == claudeRequest.IsStream(c.Request)
+	progress := service.OfferClaudeGatewayProgress(req, info.GetChannelID(), info.GetChannelType(), messages, info.IsStream)
 	resp, err := relayClient.Do(req)
 	if err != nil {
 		// sudoapi: Cancel synchronous upstream requests with their caller.
