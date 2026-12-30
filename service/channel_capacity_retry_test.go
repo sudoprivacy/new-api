@@ -499,9 +499,10 @@ func TestSignedUnusedAttemptsPreserveTheInferenceBudget(t *testing.T) {
 	for _, tc := range []struct {
 		name                                                                                  string
 		unsigned, insecure, stale, duplicate, output, unmarked, legacy, incorrectStatus, want bool
-		auto, unenrolled, duplicateMode                                                       bool
+		auto, unenrolled, duplicateMode, noEventStream                                        bool
 	}{
 		{name: "verified", want: true},
+		{name: "not an event stream", noEventStream: true},
 		{name: "no assertion", unsigned: true},
 		{name: "insecure", insecure: true},
 		{name: "different attempt", stale: true},
@@ -518,7 +519,11 @@ func TestSignedUnusedAttemptsPreserveTheInferenceBudget(t *testing.T) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 			common.TrackSSEPrelude(c)
+			if !tc.noEventStream {
+				c.Header("Content-Type", "text/event-stream")
+			}
 			require.NoError(t, common.WriteSSEPrelude(c, ": PING\n\n"))
+			require.Equal(t, !tc.noEventStream, common.HasOnlySSEPrelude(c))
 			upstream := httptest.NewRequest(http.MethodPost, "https://site.test/v1/messages", nil)
 			if !tc.unsigned {
 				upstream.Header.Set(claudeConversationSubjectHeader, "signed fixture")
