@@ -233,9 +233,12 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		err = handleStreamFrame(c, info, claudeInfo, data, &frame, responses)
 		// Upstream usage in this very frame remains valid if its downstream write fails.
 		if err != nil && !isStreamDeliveryFailure(err) {
-			if !messageStarted && !claudeInfo.Usage.CommittedReply && frame.Type == "error" &&
-				gjson.Get(data, "sudoapi_admission_refused").Type == gjson.True {
-				service.RecordClaudeStreamAdmissionRefusal(c, resp, err)
+			if !messageStarted && !claudeInfo.Usage.CommittedReply && frame.Type == "error" {
+				if gjson.Get(data, "sudoapi_admission_refused").Type == gjson.True {
+					service.RecordClaudeStreamAdmissionRefusal(c, resp, err)
+				} else if gjson.Get(data, "sudoapi_retry_exhausted_without_usage").Type == gjson.True {
+					service.RecordClaudeStreamUnusedAttempts(c, resp, err)
+				}
 			}
 			sr.Stop(err)
 			return

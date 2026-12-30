@@ -269,6 +269,48 @@ func TestClaudeCapacityRetryAfterTransportPrelude(t *testing.T) {
 	}
 }
 
+func TestClaudeUnusedRetryUsesOrdinaryPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		remaining                      int
+		pinned, canceled, optOut, want bool
+	}{
+		{name: "budget remains", remaining: 1, want: true},
+		{name: "budget spent"},
+		{name: "specific channel", remaining: 1, pinned: true},
+		{name: "canceled", remaining: 1, canceled: true},
+		{name: "skip retry", remaining: 1, optOut: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(ctx)
+			common.TrackSSEPrelude(c)
+			helper.SetEventStreamHeaders(c)
+			require.NoError(t, helper.PingData(c))
+			upstream := httptest.NewRequest(http.MethodPost, "https://gateway.test/v1/messages", nil)
+			upstream.Header.Set("X-Sudorouter-Conversation-Subject", "signed fixture")
+			upstream.Header.Set("X-Sudoapi-Accounting-Mode", "sse-v1")
+			resp := &http.Response{Request: upstream, Header: make(http.Header), StatusCode: http.StatusBadGateway,
+				Body: io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"backend_execution_error","message":"fixture"}}`))}
+			resp.Header.Set("X-Sudoapi-Accounting-Source", "retry_exhausted_without_usage")
+			failure := service.DecodeClaudeHTTPError(c, resp, "")
+			require.NotNil(t, failure)
+			if tc.pinned {
+				c.Set("specific_channel_id", 42)
+			}
+			if tc.canceled {
+				cancel()
+			}
+			if tc.optOut {
+				types.ErrOptionWithSkipRetry()(failure)
+			}
+			require.Equal(t, tc.want, shouldRetry(c, failure, tc.remaining, false))
+		})
+	}
+}
+
 func TestClaudeRetryDoesNotResumeAfterUnclassifiedWrites(t *testing.T) {
 	for _, frame := range []string{"message_start", "content_block_delta", "future_frame", "unclassified bytes"} {
 		t.Run(frame, func(t *testing.T) {

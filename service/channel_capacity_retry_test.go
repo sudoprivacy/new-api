@@ -486,6 +486,102 @@ func TestCheckpointUnavailableBeforeReplyOnOrdinaryMessagesChannel(t *testing.T)
 	}
 }
 
+func TestSignedUnusedAttemptsPreserveTheInferenceBudget(t *testing.T) {
+	const group, modelName = "team", "claude-unused-turn-fixture"
+	db := setupChannelSelectAutoGroupsTest(t)
+	for _, id := range []int{741, 742, 743} {
+		createChannelSelectAutoGroupsChannel(t, db, id, group, modelName)
+	}
+	model.InitChannelCache()
+	previous := claudeConversationSubjects
+	claudeConversationSubjects = &claudeConversationFederation{channels: map[int]bool{741: true, 742: true}}
+	t.Cleanup(func() { claudeConversationSubjects = previous })
+	for _, tc := range []struct {
+		name                                                                                  string
+		unsigned, insecure, stale, duplicate, output, unmarked, legacy, incorrectStatus, want bool
+		auto, unenrolled, duplicateMode                                                       bool
+	}{
+		{name: "verified", want: true},
+		{name: "no assertion", unsigned: true},
+		{name: "insecure", insecure: true},
+		{name: "different attempt", stale: true},
+		{name: "other group possible", auto: true},
+		{name: "unregistered channel", unenrolled: true},
+		{name: "multiple modes", duplicateMode: true},
+		{name: "duplicate disposition", duplicate: true},
+		{name: "assistant started", output: true},
+		{name: "unverified", unmarked: true},
+		{name: "no accounting negotiation", legacy: true},
+		{name: "other status", incorrectStatus: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			common.TrackSSEPrelude(c)
+			require.NoError(t, common.WriteSSEPrelude(c, ": PING\n\n"))
+			upstream := httptest.NewRequest(http.MethodPost, "https://site.test/v1/messages", nil)
+			if !tc.unsigned {
+				upstream.Header.Set(claudeConversationSubjectHeader, "signed fixture")
+			}
+			if !tc.legacy {
+				upstream.Header.Set(claudeConversationAccountingModeHeader, claudeConversationAccountingMode)
+			}
+			if tc.insecure {
+				upstream.URL.Scheme = "http"
+			}
+			if tc.duplicateMode {
+				upstream.Header.Add(claudeConversationAccountingModeHeader, claudeConversationAccountingMode)
+			}
+			response := &http.Response{StatusCode: http.StatusBadGateway, Request: upstream, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(
+				`{"type":"error","error":{"type":"backend_execution_error","message":"fixture"}}`))}
+			if tc.incorrectStatus {
+				response.StatusCode = http.StatusServiceUnavailable
+			}
+			if !tc.unmarked {
+				response.Header.Set(claudeConversationAccountingHeader, "retry_exhausted_without_usage")
+			}
+			if tc.duplicate {
+				response.Header.Add(claudeConversationAccountingHeader, "retry_exhausted_without_usage")
+			}
+			failure := DecodeClaudeHTTPError(c, response, "")
+			require.NotNil(t, failure)
+			require.Empty(t, response.Header.Values(claudeConversationAccountingHeader))
+			if tc.stale {
+				failure = types.WithClaudeError(types.ClaudeError{Type: "backend_execution_error"}, http.StatusBadGateway)
+			}
+			if tc.output {
+				_, err := c.Writer.WriteString("event: message_start\n\n")
+				require.NoError(t, err)
+			}
+			retry := &RetryParam{Ctx: c, TokenGroup: group, ModelName: modelName, RequestPath: "/v1/messages"}
+			retry.SetRetry(0)
+			if tc.auto {
+				retry.TokenGroup = "auto"
+			}
+			channelID := 741
+			if tc.unenrolled {
+				channelID = 743
+			}
+			assert.False(t, retry.IsNewClaudeAdmissionRefusal(failure, channelID))
+			retry.RecordChannelFailure(c, failure, channelID)
+			assert.Equal(t, tc.want, CanRetryAfterClaudePrelude(c, failure))
+			if !tc.want {
+				assert.Empty(t, retry.ExhaustedChannels)
+				return
+			}
+			require.Equal(t, []int{741}, retry.ExhaustedChannels)
+			assert.True(t, retry.NonCapacityFailure)
+			retry.IncreaseRetry()
+			assert.Equal(t, 1, retry.GetRetry())
+			require.True(t, requiresSignedClaudeChannel(c))
+			next, _, err := CacheGetRandomSatisfiedChannel(retry)
+			require.NoError(t, err)
+			require.NotNil(t, next)
+			assert.Equal(t, 742, next.Id)
+		})
+	}
+}
+
 func TestSignedStorageAdmissionRetryAfterTransportPrelude(t *testing.T) {
 	const group, modelName = "team", "claude-storage-admission-fixture"
 	db := setupChannelSelectAutoGroupsTest(t)
