@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -362,6 +363,62 @@ func TestClaudeCommittedReplyEventAfterProgress(t *testing.T) {
 			require.True(t, usage.CommittedReply)
 			require.Zero(t, usage.TotalTokens)
 			require.Contains(t, out.Body.String(), "saved reply")
+		})
+	}
+}
+
+func TestClaudeUnusedRetryProofOnlyBeforeOutput(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	for _, tc := range []struct {
+		name                                                                 string
+		started, unsigned, committed, unmarked, wrongCode, retryDenied, want bool
+	}{
+		{name: "verified", want: true},
+		{name: "unsigned", unsigned: true},
+		{name: "after start", started: true},
+		{name: "committed reply", committed: true},
+		{name: "missing marker", unmarked: true},
+		{name: "wrong code", wrongCode: true},
+		{name: "no retry allowed", retryDenied: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(out)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			common.TrackSSEPrelude(c)
+			require.NoError(t, common.WriteSSEPrelude(c, ": PING\n\n"))
+			upstream := httptest.NewRequest(http.MethodPost, "https://site.test/v1/messages", nil)
+			upstream.Header.Set("X-Sudoapi-Accounting-Mode", "sse-v1")
+			if !tc.unsigned {
+				upstream.Header.Set("X-Sudorouter-Conversation-Subject", "signed fixture")
+			}
+			frames := []string{`data: {"type":"ping"}`}
+			if tc.committed {
+				frames = append(frames, `data: {"type":"sudoapi_committed_reply"}`)
+			}
+			if tc.started {
+				frames = append(frames, `data: {"type":"message_start","message":{"id":"msg_example","model":"claude-example","usage":{"input_tokens":1,"output_tokens":0}}}`)
+			}
+			tail := `data: {"type":"error","sudoapi_retry_exhausted_without_usage":true,"error":{"type":"backend_execution_error","message":"failure","code":502}}`
+			if tc.wrongCode {
+				tail = strings.Replace(tail, "backend_execution_error", "unsupported_response", 1)
+			}
+			if tc.unmarked {
+				tail = strings.Replace(tail, `"sudoapi_retry_exhausted_without_usage":true,`, "", 1)
+			}
+			frames = append(frames, tail)
+			response := &http.Response{StatusCode: 200, Header: make(http.Header), Request: upstream, Body: io.NopCloser(strings.NewReader(strings.Join(frames, "\n\n") + "\n\n"))}
+			if tc.retryDenied {
+				response.Header.Set("X-Should-Retry", "false")
+			}
+			info := &relaycommon.RelayInfo{DisablePing: true, RelayFormat: types.RelayFormatClaude, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-example"}}
+			usage, failure := ClaudeStreamHandler(c, response, info)
+			require.Nil(t, usage)
+			require.NotNil(t, failure)
+			assert.Equal(t, tc.want, service.CanRetryAfterClaudePrelude(c, failure))
+			assert.NotContains(t, out.Body.String(), "sudoapi_retry_exhausted_without_usage")
 		})
 	}
 }

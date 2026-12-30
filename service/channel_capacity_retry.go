@@ -15,16 +15,20 @@ import (
 )
 
 const claudeAdmissionRefusalContext = "claude_conversation_admission_refusal"
+const claudeUnusedAttemptsContext = "claude_unused_attempts"
 const nativeCapacityRefusalContext = "native_capacity_refusal"
 const claudeExpiredHopKey = "api_key_expired"
 
-// RecordClaudeAdmissionRefusal binds a verified storage or credential
-// rejection to the signed gateway attempt that returned it.
+// RecordClaudeAdmissionRefusal consumes private dispositions from a signed
+// gateway. A failed model attempt never earns an admission-only retry.
 func RecordClaudeAdmissionRefusal(c *gin.Context, resp *http.Response, err *types.NewAPIError) {
 	values := resp.Header.Values(claudeConversationAccountingHeader)
 	resp.Header.Del(claudeConversationAccountingHeader)
 	if !isAuthenticatedClaudeHop(resp) || resp.Request.Header.Get(claudeConversationAccountingModeHeader) != claudeConversationAccountingMode {
 		return
+	}
+	if len(values) == 1 && values[0] == "retry_exhausted_without_usage" && resp.StatusCode == http.StatusBadGateway {
+		recordClaudeUnusedAttempts(c, resp, err)
 	}
 	storeRefused := len(values) == 1 && values[0] == "admission_refused" &&
 		resp.StatusCode == http.StatusServiceUnavailable && isClaudeConversationStoreUnavailable(err)
@@ -41,6 +45,32 @@ func RecordClaudeStreamAdmissionRefusal(c *gin.Context, resp *http.Response, err
 		(!c.Writer.Written() || common.HasOnlySSEPrelude(c)) {
 		c.Set(claudeAdmissionRefusalContext, err)
 	}
+}
+
+// RecordClaudeStreamUnusedAttempts binds the proof to this exact error.
+// Only the signed, negotiated stream may carry private accounting events.
+func RecordClaudeStreamUnusedAttempts(c *gin.Context, resp *http.Response, err *types.NewAPIError) {
+	if AcceptsClaudeAccountingEvents(resp) && len(resp.Header.Values(claudeConversationAccountingHeader)) == 0 {
+		recordClaudeUnusedAttempts(c, resp, err)
+	}
+}
+
+// Both transports must agree on the authenticated request, response
+// boundary and retry policy. Never infer this disposition from a 502.
+func recordClaudeUnusedAttempts(c *gin.Context, resp *http.Response, err *types.NewAPIError) {
+	if !isClaudeExecutionFailure(err) || (c.Writer.Written() && !common.HasOnlySSEPrelude(c)) ||
+		len(resp.Request.Header.Values(claudeConversationSubjectHeader)) != 1 ||
+		len(resp.Request.Header.Values(claudeConversationAccountingModeHeader)) != 1 {
+		return
+	}
+	if hints := resp.Header.Values("X-Should-Retry"); len(hints) > 1 || (len(hints) == 1 && hints[0] != "true") {
+		return
+	}
+	c.Set(claudeUnusedAttemptsContext, err)
+}
+
+func isClaudeExecutionFailure(err *types.NewAPIError) bool {
+	return err != nil && err.StatusCode == http.StatusBadGateway && err.ToClaudeError().Type == "backend_execution_error"
 }
 
 func hasClaudeAdmissionRefusal(c *gin.Context, err *types.NewAPIError) bool {
@@ -127,6 +157,13 @@ func (p *RetryParam) RecordChannelFailure(c *gin.Context, err *types.NewAPIError
 	headerOnly := c.GetBool(claudeHeaderSessionContext)
 	enrolled := (uncommitted || preludeRetry) && c.Request != nil &&
 		claudeConversationSubjects.applies(c.Request.Method, p.RequestPath, channelID, headerOnly)
+	// The proof authorizes only a different signed channel in the same
+	// explicit group. It cannot open up the auto-group fallback path.
+	if preludeRetry && isClaudeExecutionFailure(err) && (!enrolled || p.TokenGroup == "" || p.TokenGroup == "auto") {
+		c.Set(claudeUnusedAttemptsContext, nil)
+		p.NonCapacityFailure = true
+		return false
+	}
 	// An unenrolled first hop may discard the caller's explicit session ID.
 	retrySignedSession := uncommitted && headerOnly && !enrolled && claudeConversationSubjects != nil &&
 		c.Request != nil && c.Request.Method == http.MethodPost && p.RequestPath == "/v1/messages" &&
@@ -174,14 +211,8 @@ func isClaudeSDKHopFailure(path string, err *types.NewAPIError) bool {
 	if isClaudeSDKAccountRefusal(err) {
 		return true
 	}
-	switch err.ToClaudeError().Type {
-	case "backend_control_unavailable":
-		return err.StatusCode == http.StatusServiceUnavailable
-	case "backend_execution_error":
-		return err.StatusCode == http.StatusBadGateway
-	default:
-		return false
-	}
+	return (err.ToClaudeError().Type == "backend_control_unavailable" && err.StatusCode == http.StatusServiceUnavailable) ||
+		isClaudeExecutionFailure(err)
 }
 
 func isChannelCapacity429(err *types.NewAPIError) bool {
@@ -202,6 +233,11 @@ func isChannelCapacity429(err *types.NewAPIError) bool {
 func CanRetryAfterClaudePrelude(c *gin.Context, err *types.NewAPIError) bool {
 	if !common.HasOnlySSEPrelude(c) {
 		return false
+	}
+	if isClaudeExecutionFailure(err) {
+		failure, _ := c.Get(claudeUnusedAttemptsContext)
+		return failure == err && c.Request != nil && c.Request.Method == http.MethodPost &&
+			c.Request.URL.Path == "/v1/messages"
 	}
 	if isClaudeConversationStoreUnavailable(err) {
 		return hasClaudeAdmissionRefusal(c, err) && requiresSignedClaudeChannel(c)
