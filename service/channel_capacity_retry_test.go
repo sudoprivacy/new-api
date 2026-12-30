@@ -499,7 +499,7 @@ func TestSignedUnusedAttemptsPreserveTheInferenceBudget(t *testing.T) {
 	for _, tc := range []struct {
 		name                                                                                  string
 		unsigned, insecure, stale, duplicate, output, unmarked, legacy, incorrectStatus, want bool
-		auto, unenrolled, duplicateMode, noEventStream                                        bool
+		auto, unenrolled, duplicateMode, noEventStream, duplicateSubject, retryDenied         bool
 	}{
 		{name: "verified", want: true},
 		{name: "not an event stream", noEventStream: true},
@@ -509,6 +509,8 @@ func TestSignedUnusedAttemptsPreserveTheInferenceBudget(t *testing.T) {
 		{name: "other group possible", auto: true},
 		{name: "unregistered channel", unenrolled: true},
 		{name: "multiple modes", duplicateMode: true},
+		{name: "multiple subjects", duplicateSubject: true},
+		{name: "upstream declined retry", retryDenied: true},
 		{name: "duplicate disposition", duplicate: true},
 		{name: "assistant started", output: true},
 		{name: "unverified", unmarked: true},
@@ -534,11 +536,17 @@ func TestSignedUnusedAttemptsPreserveTheInferenceBudget(t *testing.T) {
 			if tc.insecure {
 				upstream.URL.Scheme = "http"
 			}
+			if tc.duplicateSubject {
+				upstream.Header.Add(claudeConversationSubjectHeader, "other fixture")
+			}
 			if tc.duplicateMode {
 				upstream.Header.Add(claudeConversationAccountingModeHeader, claudeConversationAccountingMode)
 			}
 			response := &http.Response{StatusCode: http.StatusBadGateway, Request: upstream, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(
 				`{"type":"error","error":{"type":"backend_execution_error","message":"fixture"}}`))}
+			if tc.retryDenied {
+				response.Header.Set("X-Should-Retry", "false")
+			}
 			if tc.incorrectStatus {
 				response.StatusCode = http.StatusServiceUnavailable
 			}

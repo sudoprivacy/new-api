@@ -27,10 +27,8 @@ func RecordClaudeAdmissionRefusal(c *gin.Context, resp *http.Response, err *type
 	if !isAuthenticatedClaudeHop(resp) || resp.Request.Header.Get(claudeConversationAccountingModeHeader) != claudeConversationAccountingMode {
 		return
 	}
-	if len(values) == 1 && values[0] == "retry_exhausted_without_usage" &&
-		resp.StatusCode == http.StatusBadGateway && len(resp.Request.Header.Values(claudeConversationAccountingModeHeader)) == 1 &&
-		isClaudeExecutionFailure(err) {
-		c.Set(claudeUnusedAttemptsContext, err)
+	if len(values) == 1 && values[0] == "retry_exhausted_without_usage" && resp.StatusCode == http.StatusBadGateway {
+		recordClaudeUnusedAttempts(c, resp, err)
 	}
 	storeRefused := len(values) == 1 && values[0] == "admission_refused" &&
 		resp.StatusCode == http.StatusServiceUnavailable && isClaudeConversationStoreUnavailable(err)
@@ -52,10 +50,23 @@ func RecordClaudeStreamAdmissionRefusal(c *gin.Context, resp *http.Response, err
 // RecordClaudeStreamUnusedAttempts binds the proof to this exact error.
 // Only the signed, negotiated stream may carry private accounting events.
 func RecordClaudeStreamUnusedAttempts(c *gin.Context, resp *http.Response, err *types.NewAPIError) {
-	if AcceptsClaudeAccountingEvents(resp) && len(resp.Request.Header.Values(claudeConversationAccountingModeHeader)) == 1 &&
-		isClaudeExecutionFailure(err) && (!c.Writer.Written() || common.HasOnlySSEPrelude(c)) {
-		c.Set(claudeUnusedAttemptsContext, err)
+	if AcceptsClaudeAccountingEvents(resp) && len(resp.Header.Values(claudeConversationAccountingHeader)) == 0 {
+		recordClaudeUnusedAttempts(c, resp, err)
 	}
+}
+
+// Both transports must agree on the authenticated request, response
+// boundary and retry policy. Never infer this disposition from a 502.
+func recordClaudeUnusedAttempts(c *gin.Context, resp *http.Response, err *types.NewAPIError) {
+	if !isClaudeExecutionFailure(err) || (c.Writer.Written() && !common.HasOnlySSEPrelude(c)) ||
+		len(resp.Request.Header.Values(claudeConversationSubjectHeader)) != 1 ||
+		len(resp.Request.Header.Values(claudeConversationAccountingModeHeader)) != 1 {
+		return
+	}
+	if hints := resp.Header.Values("X-Should-Retry"); len(hints) > 1 || (len(hints) == 1 && hints[0] != "true") {
+		return
+	}
+	c.Set(claudeUnusedAttemptsContext, err)
 }
 
 func isClaudeExecutionFailure(err *types.NewAPIError) bool {
@@ -200,14 +211,8 @@ func isClaudeSDKHopFailure(path string, err *types.NewAPIError) bool {
 	if isClaudeSDKAccountRefusal(err) {
 		return true
 	}
-	switch err.ToClaudeError().Type {
-	case "backend_control_unavailable":
-		return err.StatusCode == http.StatusServiceUnavailable
-	case "backend_execution_error":
-		return err.StatusCode == http.StatusBadGateway
-	default:
-		return false
-	}
+	return (err.ToClaudeError().Type == "backend_control_unavailable" && err.StatusCode == http.StatusServiceUnavailable) ||
+		isClaudeExecutionFailure(err)
 }
 
 func isChannelCapacity429(err *types.NewAPIError) bool {

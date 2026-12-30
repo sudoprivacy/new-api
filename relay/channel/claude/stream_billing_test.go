@@ -372,8 +372,8 @@ func TestClaudeUnusedRetryProofOnlyBeforeOutput(t *testing.T) {
 	constant.StreamingTimeout = 30
 	t.Cleanup(func() { constant.StreamingTimeout = old })
 	for _, tc := range []struct {
-		name                                                    string
-		started, unsigned, committed, unmarked, wrongCode, want bool
+		name                                                                 string
+		started, unsigned, committed, unmarked, wrongCode, retryDenied, want bool
 	}{
 		{name: "verified", want: true},
 		{name: "unsigned", unsigned: true},
@@ -381,6 +381,7 @@ func TestClaudeUnusedRetryProofOnlyBeforeOutput(t *testing.T) {
 		{name: "committed reply", committed: true},
 		{name: "missing marker", unmarked: true},
 		{name: "wrong code", wrongCode: true},
+		{name: "no retry allowed", retryDenied: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := httptest.NewRecorder()
@@ -409,6 +410,9 @@ func TestClaudeUnusedRetryProofOnlyBeforeOutput(t *testing.T) {
 			}
 			frames = append(frames, tail)
 			response := &http.Response{StatusCode: 200, Header: make(http.Header), Request: upstream, Body: io.NopCloser(strings.NewReader(strings.Join(frames, "\n\n") + "\n\n"))}
+			if tc.retryDenied {
+				response.Header.Set("X-Should-Retry", "false")
+			}
 			info := &relaycommon.RelayInfo{DisablePing: true, RelayFormat: types.RelayFormatClaude, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-example"}}
 			usage, failure := ClaudeStreamHandler(c, response, info)
 			require.Nil(t, usage)
