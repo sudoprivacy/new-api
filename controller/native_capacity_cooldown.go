@@ -71,7 +71,10 @@ func channelWithNativeCapacity(c *gin.Context, info *relaycommon.RelayInfo, p *s
 		}
 		channel = next
 	}
-	if preludeRetry {
+	// Skipping a cooling channel made no new upstream attempt. Match
+	// getChannel on exhaustion so the relay can select the terminal error
+	// and preserve its retry guidance using the original error identity.
+	if preludeRetry || (len(p.ExhaustedChannels) > 0 && info.LastError != nil) {
 		return nil, nil, info.LastError
 	}
 	return nil, nil, types.WithClaudeError(types.ClaudeError{Type: "native_capacity_cooldown", Message: "No channel with available capacity in the selected group."}, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())

@@ -92,4 +92,41 @@ func TestClaudePreludeCapacityRetrySkipsCoolingChannel(t *testing.T) {
 	require.Nil(t, channel)
 	require.Nil(t, attempt)
 	require.Same(t, rate, failure)
+
+	// No bytes have been written on these requests. Both team channels
+	// are cooling. The healthy channel in the other group must stay unused.
+	storeFailure := types.WithClaudeError(types.ClaudeError{
+		Type: "conversation_store_unavailable", Message: "The SDK conversation store is temporarily unavailable",
+	}, http.StatusServiceUnavailable)
+	for _, tc := range []struct {
+		name string
+		last *types.NewAPIError
+	}{
+		{"no upstream attempt", nil},
+		{"checkpoint outage", storeFailure},
+		{"rate limit", rate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, path, nil)
+			retry := &service.RetryParam{Ctx: ctx, ModelName: modelName, TokenGroup: "team", RequestPath: path}
+			if tc.last != nil {
+				retry.ExhaustedChannels = []int{30}
+			}
+			relay := &relaycommon.RelayInfo{OriginModelName: modelName, ChannelMeta: &relaycommon.ChannelMeta{}, LastError: tc.last}
+			selected, slot, err := channelWithNativeCapacity(ctx, relay, retry)
+			require.Nil(t, selected)
+			require.Nil(t, slot)
+			require.NotNil(t, err)
+			require.True(t, retry.NonCapacityFailure)
+			require.False(t, ctx.Writer.Written())
+			if tc.last != nil {
+				require.Same(t, tc.last, err)
+			} else {
+				require.Equal(t, http.StatusServiceUnavailable, err.StatusCode)
+				require.Equal(t, "native_capacity_cooldown", err.ToClaudeError().Type)
+				require.True(t, types.IsSkipRetryError(err))
+			}
+		})
+	}
 }
